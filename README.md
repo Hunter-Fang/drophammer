@@ -1,6 +1,10 @@
-# 追更 · 夸克网盘自动追新
+# 追更 · 飞牛 fnOS 夸克网盘自动追新 / 自动转存（fnos-quark-auto-save）
+
+**关键词**：飞牛 fnOS · fnOS 夸克网盘 · 夸克自动转存 / 夸克自动追更 · 豆瓣 ID 追剧 · 只看增量集数 · 夸克资源搜索 · NAS 本地下载 · FPK 应用 · 免 Docker
 
 装在飞牛 fnOS 上的个人追更工具：**录入豆瓣影音 ID → 自动找夸克资源 → 对比你网盘里已有的集数 → 只把缺失的增量转存进夸克 → 再下载到 NAS 本地**。一个页面管完，原生 FPK 安装，不需要 Docker，不需要 Agent / LLM。
+
+**📦 下载**：[最新 Release](https://github.com/Hunter-Fang/fnos-quark-auto-save/releases/latest) → `zhuigeng-<版本>-x86.fpk`，安装步骤见下方「安装（飞牛 fnOS）」。
 
 > 仅用于个人管理你有权保存的内容。不内置、不提供任何影视资源；搜索站是第三方站点，已内置低频限速。请勿公开暴露服务。
 
@@ -29,7 +33,7 @@
 
 ## 安装（飞牛 fnOS）
 
-1. 到 [Releases](../../releases) 下载 `zhuigeng-<版本>-x86.fpk`（x86_64 架构，别的架构需自行换 arm64 运行时重打）。
+1. 到 [Releases](https://github.com/Hunter-Fang/fnos-quark-auto-save/releases/latest) 下载 `zhuigeng-<版本>-x86.fpk`（x86_64 架构，别的架构需自行换 arm64 运行时重打）。
 2. 飞牛「应用中心 → 右上角设置/更多 → 手动安装应用」→ 选择 fpk → 选择存储空间 → 安装。
 3. 完成后桌面出现「追更」图标，点开浏览器打开 `http://<NAS>:8668/`。
 
