@@ -1,0 +1,27 @@
+.venv/
+__pycache__/
+*.pyc
+data/
+.build/
+.tmp/
+.pytest_cache/
+dist/
+*.db
+*.db-wal
+*.db-shm
+.DS_Store
+
+# FPK 构建产物（build_fpk.py 生成）
+packaging/fnos/zhuigeng/app/app/
+packaging/fnos/zhuigeng/app/site-packages/
+packaging/fnos/zhuigeng/app/runtime/
+packaging/fnos/zhuigeng/app/run.py
+packaging/fnos/zhuigeng/app/ui/images/*.png
+packaging/fnos/zhuigeng/ICON.PNG
+packaging/fnos/zhuigeng/ICON_256.PNG
+packaging/fnos/zhuigeng/*.fpk
+tools/fnpack/fnpack*
+
+.workbuddy/
+.tmpdata/
+packaging/fnos/zhuigeng/app/LICENSE

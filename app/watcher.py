@@ -1,0 +1,400 @@
+"""巡检引擎：把搜索站、夸克网盘、增量规划器串成一条硬编码 SOP。
+
+单次巡检（run）流程：
+  1. 用关键词（来自豆瓣片名，可多个）在搜索站搜夸克资源，去重、按年份/排除词过滤、粗排
+  2. 取前 N 个候选 → 换夸克分享链接 → 匿名读取分享目录树（递归、限速）
+  3. 读取目标网盘目录已有文件名（或本地记录兜底）→ 解析已保存的集号
+  4. planner 计算"只补缺失集"的方案（版本去重、多候选合并、单次上限）
+  5. 非 dry-run：创建目标目录（如需要）→ 按分享内目录分组发起转存 → 轮询任务 → 记账
+每一步的中间结果都会写进 runs.detail，前端可完整回放。
+"""
+from __future__ import annotations
+
+import re
+import threading
+
+from . import db
+from .episode import parse_title_progress, year_matches
+from .planner import (
+    Candidate,
+    Existing,
+    build_plan,
+    existing_from_names,
+)
+from .quark import QuarkApiError, QuarkClient, parse_share_url
+from .sources import get_source
+
+
+class BusyError(Exception):
+    pass
+
+
+class WatchNotFound(Exception):
+    pass
+
+
+def _split_words(text: str) -> list[str]:
+    return [w.strip() for w in re.split(r"[,，;；\n、]+", text or "") if w.strip()]
+
+
+def _norm(s: str) -> str:
+    return re.sub(r"\s+", "", (s or "").lower())
+
+
+def summarize_message(plan_dict: dict, executed: bool, saved_count: int, save_errors: int) -> str:
+    existing_n = len(plan_dict.get("existing_units") or [])
+    available_n = len(plan_dict.get("available_units") or [])
+    missing_n = len(plan_dict.get("missing_units") or [])
+    saves_n = len(plan_dict.get("saves") or [])
+    head = f"已存 {existing_n} · 资源共 {available_n} · 缺 {missing_n}"
+    if not executed:
+        return f"{head} · 本次将补 {saves_n} 个" if saves_n else f"{head} · 无需补更"
+    if saved_count:
+        tail = f"已转存 {saved_count} 个"
+        if save_errors:
+            tail += f"（{save_errors} 组失败）"
+        return f"{head} · {tail}"
+    if missing_n == 0:
+        return f"{head} · 已是最新"
+    return f"{head} · 未转存（{plan_dict.get('notes') and plan_dict['notes'][0] or '无可执行项'}）"
+
+
+class Watcher:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.active_run_id: int | None = None
+        self.active_watch_id: int | None = None
+
+    def is_busy(self) -> bool:
+        return self._lock.locked()
+
+    def run_watch(self, watch_id: int, dry_run: bool = False, trigger: str = "manual",
+                  run_id: int | None = None) -> dict:
+        if not self._lock.acquire(blocking=False):
+            raise BusyError("已有巡检任务在运行，请稍后再试")
+        try:
+            return self._run(watch_id, dry_run, trigger, run_id)
+        finally:
+            self._lock.release()
+
+    # ------------------------------------------------------------------ 主流程
+    def _run(self, watch_id: int, dry_run: bool, trigger: str, run_id: int | None) -> dict:
+        watch = db.get_watch(watch_id)
+        if not watch:
+            if run_id:
+                db.finish_run(run_id, "error", "追更不存在", {})
+            raise WatchNotFound(f"追更 #{watch_id} 不存在")
+        settings = db.get_settings()
+        if run_id is None:
+            run_id = db.create_run(watch_id, trigger, dry_run)
+        self.active_run_id = run_id
+        self.active_watch_id = watch_id
+        detail: dict = {
+            "watch": {"id": watch["id"], "title": watch["title"], "kind": watch["kind"],
+                      "target_dir": watch["target_dir"], "keywords": watch["keywords"]},
+            "search": {},
+            "candidates": [],
+            "plan": None,
+            "execution": None,
+            "errors": [],
+        }
+        try:
+            result = self._do_run(watch, settings, detail, dry_run)
+            status = result["status"]
+            message = result["message"]
+            db.finish_run(run_id, status, message, detail)
+            # 定时巡检的"只检查不转存"也要推进 last_run_at，否则会每轮重复触发
+            if dry_run and trigger != "schedule":
+                db.set_watch_status(watch_id, status, message)
+            else:
+                db.touch_watch_result(watch_id, status, message)
+            lvl = "success" if status == "ok" else ("warn" if status in ("empty", "partial") else "error")
+            db.add_log("system", lvl, f"追更巡检：{watch['title']}",
+                       f"{'预览' if dry_run else '执行'} · {message}")
+        except Exception as e:  # noqa: BLE001
+            detail["errors"].append(str(e))
+            db.finish_run(run_id, "error", f"巡检失败: {e}", detail)
+            db.touch_watch_result(watch_id, "error", f"巡检失败: {e}")
+            db.add_log("system", "error", f"追更巡检失败：{watch['title']}", str(e))
+        finally:
+            self.active_run_id = None
+            self.active_watch_id = None
+        return db.get_run(run_id) or {"id": run_id, "status": "error", "detail": detail}
+
+    def _do_run(self, watch: dict, settings: dict, detail: dict, dry_run: bool) -> dict:
+        source = get_source()
+        errors: list[str] = detail["errors"]
+
+        # ---------- 账号状态
+        acct = db.get_account(include_cookie=True)
+        cookie = acct.get("cookie") or ""
+        bound = bool(cookie) and acct.get("status") == "ok" and bool(acct.get("bound"))
+        if not bound and not dry_run:
+            raise QuarkApiError("尚未绑定夸克网盘，请先在右上角完成扫码绑定")
+        quark = QuarkClient(cookie if bound else "")
+        if bound:
+            try:
+                info = quark.account_info()
+                detail["account"] = {"nickname": info.get("nickname", "")}
+            except QuarkApiError as e:
+                if e.code is not None:
+                    db.set_account_status("invalid", f"登录态失效: {e}")
+                raise QuarkApiError(f"夸克登录态已失效，请重新扫码绑定（{e}）") from e
+
+        kind = watch["kind"] if watch["kind"] in ("tv", "movie", "anime") else "tv"
+        # 动漫按剧集处理（多数是番剧，有集号）；有集号就按 TV 逻辑走
+        plan_kind = "movie" if kind == "movie" else "tv"
+
+        # ---------- 1. 搜索
+        keywords = _split_words(watch["keywords"]) or [watch["title"]]
+        pages = max(1, int(settings.get("search_pages", 2)))
+        all_items = []
+        seen_ids: set[str] = set()
+        for kw in keywords[:3]:
+            for page in range(1, pages + 1):
+                try:
+                    rows = source.search(kw, page=page, pan="quark", exact=True)
+                except Exception as e:  # noqa: BLE001
+                    errors.append(f"搜索「{kw}」第 {page} 页失败: {e}")
+                    break
+                if not rows:
+                    break
+                new_n = 0
+                for it in rows:
+                    if it.id in seen_ids or it.type != "quark":
+                        continue
+                    seen_ids.add(it.id)
+                    all_items.append(it)
+                    new_n += 1
+                if new_n == 0:
+                    break
+        detail["search"] = {"keywords": keywords[:3], "pages": pages, "raw_count": len(all_items)}
+
+        if not all_items:
+            detail["search"]["filtered_count"] = 0
+            return {"status": "empty", "message": "没有搜到候选资源（可尝试缩短关键词或换一个关键词）"}
+
+        # ---------- 2. 过滤 + 粗排
+        exclude_words = _split_words(watch["exclude_words"]) or _split_words(settings.get("default_exclude_words", ""))
+        include_words = _split_words(watch["include_words"])
+        year = watch["year"] or ""
+        year_strict = bool(settings.get("year_strict", True))
+        kw_norm = [_norm(k) for k in keywords]
+
+        filtered = []
+        excluded = 0
+        for it in all_items:
+            t_norm = _norm(it.title)
+            if kw_norm and not any(k in t_norm for k in kw_norm):
+                excluded += 1
+                continue
+            if exclude_words and any(_norm(w) in t_norm for w in exclude_words):
+                excluded += 1
+                continue
+            if include_words and not any(_norm(w) in t_norm for w in include_words):
+                excluded += 1
+                continue
+            if year_strict and year and not year_matches(it.title, year):
+                excluded += 1
+                continue
+            filtered.append(it)
+        detail["search"]["filtered_count"] = len(filtered)
+        detail["search"]["excluded_count"] = excluded
+
+        if not filtered:
+            return {"status": "empty", "message": "候选都被过滤掉了（关键词/年份/排除词），检查一下追更设置"}
+
+        ranked = sorted(
+            filtered,
+            key=lambda it: (parse_title_progress(it.title) or 0, it.created_at or ""),
+            reverse=True,
+        )
+        scan_n = max(1, int(settings.get("scan_candidates", 6)))
+        detail["search"]["ranked"] = [
+            {"id": it.id, "title": it.title, "created_at": it.created_at,
+             "progress": parse_title_progress(it.title)} for it in ranked[:scan_n + 4]
+        ]
+
+        # ---------- 3. 抓取分享目录树
+        scanned: list[Candidate] = []
+        attempts = 0
+        for it in ranked:
+            if len(scanned) >= scan_n or attempts >= scan_n + 3:
+                break
+            attempts += 1
+            cand_log = {"id": it.id, "title": it.title, "created_at": it.created_at,
+                        "progress": parse_title_progress(it.title), "url": "", "ok": False,
+                        "reason": "", "files": 0}
+            detail["candidates"].append(cand_log)
+            try:
+                url = source.resolve_url(it.id)
+            except Exception as e:  # noqa: BLE001
+                cand_log["reason"] = f"取分享链接失败: {e}"
+                continue
+            cand_log["url"] = url
+            try:
+                pwd_id, passcode = parse_share_url(url)
+                tok = quark.share_token(pwd_id, passcode)
+                tdata = tok.get("data") or {}
+                stoken = str(tdata.get("stoken") or "")
+                if not stoken:
+                    cand_log["reason"] = "分享未返回 stoken"
+                    continue
+                scan = quark.share_tree(pwd_id, stoken, title=str(tdata.get("title") or it.title))
+            except (QuarkApiError, ValueError) as e:
+                cand_log["reason"] = f"分享不可用: {e}"
+                continue
+            except Exception as e:  # noqa: BLE001
+                cand_log["reason"] = f"读取分享失败: {e}"
+                continue
+            cand_log.update({"ok": True, "files": len(scan.files),
+                             "share_title": scan.title or it.title,
+                             "truncated": scan.truncated})
+            scanned.append(Candidate(
+                candidate_id=it.id, title=it.title, share_url=url, pwd_id=pwd_id,
+                stoken=stoken, created_at=it.created_at, files=scan.files,
+            ))
+
+        if not scanned:
+            return {"status": "empty", "message": "候选分享都读取失败或已失效"}
+
+        # ---------- 4. 读取目标目录现状
+        existing = Existing()
+        existing_source = "none"
+        target_dir = watch["target_dir"].strip()
+        if bound and target_dir:
+            try:
+                fid = quark.resolve_dir(target_dir) or ""
+                if fid:
+                    names = quark.list_names_recursive(fid)
+                    existing = existing_from_names(names, plan_kind, int(watch["season"] or 1))
+                    existing_source = "quark"
+                    detail["target_fid"] = fid
+                else:
+                    existing_source = "empty_dir"
+            except QuarkApiError as e:
+                errors.append(f"读取目标目录失败: {e}")
+                existing_source = "error"
+        if existing_source in ("none", "local", "error"):
+            saved = db.saved_units(watch["id"])
+            if saved:
+                units = set(saved.keys())
+                existing = Existing(
+                    units=units,
+                    has_video=(plan_kind == "movie" and "MOVIE" in units),
+                    names=set(),
+                )
+                if existing_source == "none":
+                    existing_source = "local"
+        elif existing_source == "empty_dir":
+            # 目标目录是真的不存在/为空：要以空目录起算，不能被旧记录挡住
+            existing = Existing()
+        detail["existing_source"] = existing_source
+
+        # ---------- 5. 规划
+        plan = build_plan(
+            kind=plan_kind,
+            default_season=int(watch["season"] or 1),
+            pref=watch["quality_pref"] or "auto",
+            allow_archive=bool(watch["allow_archive"]),
+            candidates=scanned,
+            existing=existing,
+            max_candidates=int(watch["max_candidates"] or 4),
+            max_saves=int(watch["max_saves_per_run"] or 0),
+        )
+        plan_dict = plan.to_dict()
+        detail["plan"] = plan_dict
+
+        # ---------- 6. dry-run 直接返回
+        if dry_run:
+            msg = summarize_message(plan_dict, executed=False, saved_count=0, save_errors=0)
+            return {"status": "ok", "message": msg}
+
+        if not plan.saves:
+            msg = summarize_message(plan_dict, executed=False, saved_count=0, save_errors=0)
+            return {"status": "ok", "message": msg}
+
+        if not target_dir:
+            raise QuarkApiError("这个追更没有设置目标目录")
+
+        # ---------- 7. 执行转存
+        to_fid = detail.get("target_fid") or ""
+        if not to_fid:
+            if settings.get("auto_create_dir", True):
+                to_fid = quark.mkdir(target_dir)
+            else:
+                found = quark.resolve_dir(target_dir) or ""
+                if not found:
+                    raise QuarkApiError(f"目标目录不存在：{target_dir}（可在设置里开启自动创建）")
+                to_fid = found
+        detail["target_fid"] = to_fid
+        if to_fid != (watch.get("target_fid") or ""):
+            db.update_watch(watch["id"], {"target_fid": to_fid})
+
+        groups: dict[tuple[str, str], list] = {}
+        for entry in plan.saves:
+            key = (entry.pwd_id, entry.file.parent_fid or "0")
+            groups.setdefault(key, []).append(entry)
+
+        exec_detail = {"saved": [], "failed": [], "groups": len(groups)}
+        saved_count = 0
+        notes: list[str] = []
+
+        # 每个 pwd_id 的 stoken / 标题
+        cand_by_pwd = {c.pwd_id: c for c in scanned}
+
+        for (pwd_id, parent_fid), entries in groups.items():
+            cand = cand_by_pwd.get(pwd_id)
+            if not cand or not cand.stoken:
+                for e in entries:
+                    exec_detail["failed"].append(
+                        {"unit": e.unit, "file": e.file.name, "error": "找不到对应分享令牌"})
+                continue
+            for i in range(0, len(entries), 100):
+                chunk = entries[i:i + 100]
+                fids = [e.file.fid for e in chunk]
+                tokens = [e.file.fid_token for e in chunk]
+                try:
+                    try:
+                        task_id = quark.save_share(pwd_id, cand.stoken, fids, tokens, to_fid, parent_fid)
+                    except QuarkApiError as e:
+                        if parent_fid != "0":
+                            # 子目录参数不被接受时退回分享根目录参数再试一次
+                            notes.append(f"子目录转存参数被拒（{e.message}），已改用根目录参数重试")
+                            task_id = quark.save_share(pwd_id, cand.stoken, fids, tokens, to_fid, "0")
+                        else:
+                            raise
+                    task = quark.query_task(task_id)
+                    for e in chunk:
+                        db.upsert_saved_item(
+                            watch["id"], e.unit, e.season, e.episode, e.file.name,
+                            cand.share_url, cand.title, e.quality, e.file.size,
+                        )
+                        exec_detail["saved"].append({"unit": e.unit, "file": e.file.name,
+                                                     "title": cand.title, "url": cand.share_url})
+                    saved_count += len(chunk)
+                except QuarkApiError as e:
+                    for en in chunk:
+                        exec_detail["failed"].append(
+                            {"unit": en.unit, "file": en.file.name, "error": str(e)})
+                    errors.append(f"转存失败（目录 {parent_fid}，{len(chunk)} 个文件）: {e}")
+        detail["execution"] = exec_detail
+        if notes:
+            detail["plan"]["notes"].extend(notes)
+
+        msg = summarize_message(plan_dict, executed=True, saved_count=saved_count,
+                                save_errors=len(exec_detail["failed"]))
+        status = "ok" if not exec_detail["failed"] else ("partial" if saved_count else "error")
+
+        # 转存成功且开启了「自动下载到本地」：把新集加入本地下载队列
+        if saved_count and settings.get("download_auto") and (settings.get("download_root") or "").strip():
+            try:
+                from .downloader import DownloadError, downloader
+                sync = downloader.sync_watch(watch["id"])
+                detail["download"] = sync
+                if sync.get("enqueued"):
+                    msg += f" · 已加入本地下载 {sync['enqueued']} 个"
+            except Exception as e:  # noqa: BLE001
+                detail["download"] = {"error": str(e), "enqueued": 0, "skipped": 0}
+                errors.append(f"加入本地下载队列失败: {e}")
+        return {"status": status, "message": msg}

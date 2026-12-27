@@ -1,0 +1,144 @@
+#!/bin/bash
+# 追更 · fnOS 生命周期脚本（start / stop / status）
+# 由 fnOS 应用中心调用；所有路径来自 TRIM_* 环境变量，不硬编码安装位置。
+
+APP_DIR="${TRIM_APPDEST:-$(cd "$(dirname "$0")/.." && pwd)/target}"
+DATA_DIR="${TRIM_PKGVAR:-$APP_DIR/var}"
+PORT="${TRIM_SERVICE_PORT:-8668}"
+PY="$APP_DIR/runtime/bin/python3"
+LOG_FILE="$DATA_DIR/zhuigeng.log"
+PID_FILE="$DATA_DIR/zhuigeng.pid"
+ERR_FILE="$DATA_DIR/zhuigeng.err"
+TLOG="${TRIM_TEMP_LOGFILE:-/dev/null}"
+
+mkdir -p "$DATA_DIR" 2>/dev/null
+
+log_msg() { echo "$(date '+%Y-%m-%d %H:%M:%S') - $1" >> "$LOG_FILE"; }
+
+# 把失败原因 + 日志尾部写给 fnOS（应用中心会展示 TRIM_TEMP_LOGFILE 的内容）
+fail() {
+    {
+        echo "$1"
+        echo "--- 最近日志（$LOG_FILE）---"
+        tail -n 30 "$LOG_FILE" 2>/dev/null
+    } > "$TLOG" 2>/dev/null
+    log_msg "FAILED: $1"
+}
+
+check_process() { kill -0 "$1" 2>/dev/null; }
+
+is_running() {
+    [ -r "$PID_FILE" ] || return 1
+    pid=$(head -n 1 "$PID_FILE" 2>/dev/null | tr -d '[:space:]')
+    [ -n "$pid" ] && check_process "$pid"
+}
+
+health_ok() {
+    "$PY" -c 'import sys, urllib.request; sys.exit(0 if urllib.request.urlopen("http://127.0.0.1:" + sys.argv[1] + "/api/health", timeout=1).status == 200 else 1)' "$PORT" 2>/dev/null
+}
+
+check_runtime() {
+    if [ ! -x "$PY" ]; then
+        chmod -R u+rwX "$APP_DIR/runtime" 2>/dev/null
+        chmod +x "$APP_DIR/runtime/bin/"* 2>/dev/null
+    fi
+    if [ ! -x "$PY" ]; then
+        fail "运行时缺失：$PY 不存在或不可执行（应用目录：$APP_DIR）"
+        return 1
+    fi
+    if ! "$PY" -c 'import sys' 2>"$ERR_FILE"; then
+        fail "内置 Python 无法运行：$(head -n 3 "$ERR_FILE" 2>/dev/null | tr '\n' ' ')"
+        return 1
+    fi
+    # 导入自检：把缺依赖、导入报错之类的问题提前暴露成明确原因
+    if ! "$PY" "$APP_DIR/run.py" --selftest >"$ERR_FILE" 2>&1; then
+        fail "启动自检失败：$(tail -n 6 "$ERR_FILE" 2>/dev/null | tr '\n' ' ')"
+        return 1
+    fi
+    return 0
+}
+
+start_app() {
+    if is_running; then
+        return 0
+    fi
+    rm -f "$PID_FILE"
+
+    # 注意：环境变量必须在 check_runtime 之前导出——自检也要用 PYTHONPATH 找 site-packages 里的依赖
+    export ZHUIGENG_DATA_DIR="$DATA_DIR"
+    export ZHUIGENG_HOST="0.0.0.0"
+    export ZHUIGENG_PORT="$PORT"
+    export ZHUIGENG_SCHEDULER="1"
+    export PYTHONPATH="$APP_DIR/site-packages"
+    export PYTHONUNBUFFERED="1"
+    export PYTHONDONTWRITEBYTECODE="1"
+
+    check_runtime || return 1
+
+    log_msg "starting: app_dir=$APP_DIR data_dir=$DATA_DIR port=$PORT user=$(id -un 2>/dev/null)"
+    log_msg "env: $(env | grep '^TRIM_' | grep -vi 'token' | sort | tr '\n' ' ' | cut -c1-500)"
+    cd "$APP_DIR" || { fail "应用目录不存在：$APP_DIR"; return 1; }
+
+    # 与 fnOS 官方模板一致：nohup 后台启动（不要用 setsid，setsid 在调用方是进程组长时
+    # 会额外 fork 一次，$! 变成已退出的父进程 PID，导致误判"进程立即退出"）
+    nohup "$PY" "$APP_DIR/run.py" >> "$LOG_FILE" 2>&1 &
+    echo $! > "$PID_FILE"
+
+    # 健康检查前先给进程一点启动时间；期间进程退出直接失败并带出报错
+    i=0
+    while [ $i -lt 60 ]; do
+        if ! is_running; then
+            fail "服务进程启动后立即退出"
+            return 1
+        fi
+        if health_ok; then
+            log_msg "started pid $(cat "$PID_FILE")"
+            return 0
+        fi
+        sleep 0.5
+        i=$((i + 1))
+    done
+    fail "等待服务就绪超时（30 秒，端口 $PORT）"
+    return 1
+}
+
+stop_app() {
+    if ! is_running; then
+        rm -f "$PID_FILE"
+        return 0
+    fi
+    pid=$(head -n 1 "$PID_FILE" | tr -d '[:space:]')
+    log_msg "stopping pid $pid"
+    kill -TERM "$pid" 2>/dev/null
+    i=0
+    while check_process "$pid" && [ $i -lt 10 ]; do
+        sleep 1
+        i=$((i + 1))
+    done
+    if check_process "$pid"; then
+        kill -KILL "$pid" 2>/dev/null
+    fi
+    rm -f "$PID_FILE"
+    return 0
+}
+
+case "$1" in
+start)
+    start_app
+    exit $?
+    ;;
+stop)
+    stop_app
+    exit 0
+    ;;
+status)
+    if is_running; then
+        exit 0
+    fi
+    exit 3
+    ;;
+*)
+    echo "未知命令：$1" > "$TLOG"
+    exit 1
+    ;;
+esac

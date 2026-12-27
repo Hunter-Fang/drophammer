@@ -1,0 +1,8 @@
+.venv/
+data/
+.tmpdata/
+.pytest_cache/
+tests/
+tools/
+*.md
+.git/

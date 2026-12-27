@@ -1,0 +1,369 @@
+"""从文件名 / 目录路径中解析季、集、清晰度等标签。
+
+设计目标：对"野生"资源命名有足够容错——
+    S01E27.mkv / EP28.mp4 / 第05集.mp4 / 28.mkv / 09.4K.HDR.60fps.mp4
+    11素秋（五）.mp4 / 15-4K(1).mkv / 01-4K.高码率.zip / [06].mkv
+以及从分享标题里读出"更新至 N 集"之类的进度信息。
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+
+VIDEO_EXTS = {
+    ".mkv", ".mp4", ".avi", ".mov", ".wmv", ".flv", ".ts", ".m2ts", ".mts",
+    ".rmvb", ".rm", ".webm", ".m4v", ".mpg", ".mpeg", ".vob", ".iso", ".f4v",
+}
+ARCHIVE_EXTS = {".zip", ".rar", ".7z", ".tar", ".gz", ".tgz"}
+SUB_EXTS = {".srt", ".ass", ".ssa", ".sub", ".idx", ".sup", ".vtt"}
+IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".ico", ".svg"}
+
+# 广告 / 说明 / 引流类文件或目录
+JUNK_WORDS = (
+    "加群", "进群", "入群", "QQ群", "微信", "公众号", "防失联", "最新地址", "发布页",
+    "扫码", "二维码", "欢迎加入", "频道号", "群号", "点击", "网址", "必看", "说明",
+    "解压密码", "免费领取", "公告", "广告", "推广", "更多资源", "app下载", "APP下载",
+)
+
+_CN_DIGITS = {"零": 0, "〇": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5,
+              "六": 6, "七": 7, "八": 8, "九": 9}
+
+
+def cn_to_int(s: str) -> int | None:
+    """把 一~九百九十九 形式的数字转成 int；纯数字直接转。"""
+    s = s.strip()
+    if not s:
+        return None
+    if s.isdigit():
+        return int(s)
+    if all(c in _CN_DIGITS for c in s):
+        # 逐位（如 二〇二六）
+        v = 0
+        for c in s:
+            v = v * 10 + _CN_DIGITS[c]
+        return v
+    total, cur = 0, 0
+    for c in s:
+        if c in _CN_DIGITS:
+            cur = _CN_DIGITS[c]
+        elif c == "十":
+            total += (cur or 1) * 10
+            cur = 0
+        elif c == "百":
+            total += (cur or 1) * 100
+            cur = 0
+        else:
+            return None
+    return total + cur
+
+
+def ext_of(name: str) -> str:
+    base = name.rsplit("/", 1)[-1]
+    if "." not in base:
+        return ""
+    return "." + base.rsplit(".", 1)[-1].lower()
+
+
+def is_video(name: str) -> bool:
+    return ext_of(name) in VIDEO_EXTS
+
+
+def is_archive(name: str) -> bool:
+    return ext_of(name) in ARCHIVE_EXTS
+
+
+def is_junk(text: str) -> bool:
+    t = text
+    return any(w.lower() in t.lower() for w in JUNK_WORDS)
+
+
+def basename(path: str) -> str:
+    return path.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
+
+
+def dirname(path: str) -> str:
+    p = path.replace("\\", "/").rstrip("/")
+    return p.rsplit("/", 1)[0] if "/" in p else ""
+
+
+# ------------------------------------------------------------------ 集数
+
+_RE_SXXEYY = re.compile(r"(?<![A-Z0-9])S(\d{1,2})[\s._-]*E[PX]?[\s._-]*(\d{1,4})(?![0-9])")
+_RE_EP = re.compile(r"(?<![A-Z0-9])(?:EP|E)[\s._-]*(\d{1,4})(?![0-9])")
+_RE_CN_EP = re.compile(r"第\s*([0-9]{1,4}|[零〇一二两三四五六七八九十百]{1,5})\s*[集话話期回]")
+_RE_BRACKET_NUM = re.compile(r"[\[【(（]\s*0*(\d{1,3})\s*[\]】)）]")
+_RE_LEAD_NUM = re.compile(r"^[\s\[【(（]*0*(\d{1,3})(?![0-9])")
+_BAD_AFTER_NUM = ("FPS", "FRAME", "P", "K", "KBPS", "MBPS", "BIT", "HZ", "GB", "MB", "KB",
+                  "BITRATE", "X", "KBS", "MBS")
+_BAD_BEFORE_LEAD = ("1080", "2160", "720", "480", "2020", "2021", "2022", "2023", "2024",
+                    "2025", "2026", "2027", "264", "265", "x264", "x265")
+
+_RE_SEASON = [
+    re.compile(r"(?<![A-Z0-9])S(\d{1,2})(?![0-9])"),
+    re.compile(r"(?<![A-Z0-9])SEASON[\s._-]*(\d{1,2})(?![0-9])"),
+    re.compile(r"第\s*([0-9]{1,2}|[一二三四五六七八九十]{1,3})\s*季"),
+]
+
+
+def _valid_ep(n: int) -> bool:
+    return 1 <= n <= 2000
+
+
+def _ep_from_basename(name: str) -> int | None:
+    """从文件名（不含扩展名）解析集号。"""
+    stem = name
+    if "." in stem:
+        stem = stem.rsplit(".", 1)[0]
+    up = stem.upper()
+
+    m = _RE_SXXEYY.search(up)
+    if m and _valid_ep(int(m.group(2))):
+        return int(m.group(2))
+
+    m = _RE_EP.search(up)
+    if m and _valid_ep(int(m.group(1))):
+        return int(m.group(1))
+
+    m = _RE_CN_EP.search(stem)
+    if m:
+        n = cn_to_int(m.group(1))
+        if n is not None and _valid_ep(n):
+            return n
+
+    # 纯数字或 "09.4K..." / "11素秋（五）" 这类以集号开头的文件名
+    m = _RE_LEAD_NUM.match(stem)
+    if m:
+        head = m.group(1)
+        rest = stem[m.end():].lstrip()
+        rest_up = rest.upper()
+        if head not in _BAD_BEFORE_LEAD and not rest_up.startswith(_BAD_AFTER_NUM):
+            n = int(head)
+            if _valid_ep(n):
+                return n
+
+    # 形如 [06].mkv / (12).mp4
+    for m in _RE_BRACKET_NUM.finditer(stem):
+        n = int(m.group(1))
+        if _valid_ep(n):
+            return n
+    return None
+
+
+def _season_from_text(text: str) -> int | None:
+    up = text.upper()
+    for rx in _RE_SEASON:
+        m = rx.search(up if rx is not _RE_SEASON[2] else text)
+        if m:
+            raw = m.group(1)
+            n = cn_to_int(raw)
+            if n is not None and 1 <= n <= 50:
+                return n
+    return None
+
+
+# ------------------------------------------------------------------ 清晰度 / 版本
+
+_Q_4K = re.compile(r"(?<![A-Z0-9])(?:4K|2160P|UHD)")
+_Q_1080 = re.compile(r"(?<![A-Z0-9])(?:1080P|FHD|1080)(?![A-Z])")
+_Q_720 = re.compile(r"(?<![A-Z0-9])(?:720P)(?![A-Z])")
+_Q_DV = re.compile(r"(?<![A-Z])DV(?![A-Z])")
+
+
+def quality_score(text: str) -> int:
+    """粗略的清晰度/版本评分，仅用于同一剧集不同版本间的取舍。"""
+    t = text.upper()
+    s = 0
+    if _Q_4K.search(t):
+        s += 40
+    elif _Q_1080.search(t):
+        s += 30
+    elif _Q_720.search(t):
+        s += 20
+    if "HDR" in t:
+        s += 6
+    if _Q_DV.search(t) or "杜比视界" in text or "DOLBY" in t:
+        s += 6
+    if "60FPS" in t or "60帧" in text:
+        s += 5
+    if "高码率" in text or "高码" in text:
+        s += 4
+    if "REMUX" in t or "原盘" in text or "蓝光" in text:
+        s += 5
+    if "中字" in text or "中文字幕" in text or "双字" in text:
+        s += 3
+    if "国语" in text or "国配" in text:
+        s += 2
+    if "臻彩" in text:
+        s += 2
+    return s
+
+
+def quality_label(text: str) -> str:
+    """生成给 UI 看的简短标签，如 '4K·60fps·DV'。"""
+    t = text.upper()
+    parts = []
+    if _Q_4K.search(t):
+        parts.append("4K")
+    elif _Q_1080.search(t):
+        parts.append("1080P")
+    elif _Q_720.search(t):
+        parts.append("720P")
+    if "HDR" in t:
+        parts.append("HDR")
+    if _Q_DV.search(t) or "杜比视界" in text:
+        parts.append("DV")
+    if "60FPS" in t or "60帧" in text:
+        parts.append("60fps")
+    if "高码率" in text or "高码" in text:
+        parts.append("高码率")
+    if "REMUX" in t or "原盘" in text:
+        parts.append("原盘")
+    return "·".join(parts)
+
+
+def preference_bonus(text: str, pref: str) -> int:
+    """按用户偏好给版本加分。"""
+    if pref == "4k":
+        return 15 if _Q_4K.search(text.upper()) else 0
+    if pref == "1080p":
+        t = text.upper()
+        if _Q_1080.search(t):
+            return 15
+        if _Q_4K.search(t):
+            return -10
+    return 0
+
+
+# ------------------------------------------------------------------ 组合解析
+
+@dataclass(frozen=True)
+class MediaInfo:
+    season: int | None
+    episode: int | None
+    quality: int
+    quality_text: str
+    is_video: bool
+    is_archive: bool
+
+
+def parse_media(path: str, default_season: int = 1) -> MediaInfo:
+    """解析分享内相对路径。季号优先级：文件名 SxxEyy > 路径里的 Sxx/Season x/第x季 > 默认季。"""
+    name = basename(path)
+    parent = dirname(path)
+    up_name = name.upper()
+    season = None
+    episode = None
+
+    m = _RE_SXXEYY.search(up_name)
+    if m:
+        season = int(m.group(1))
+        if _valid_ep(int(m.group(2))):
+            episode = int(m.group(2))
+
+    if episode is None:
+        episode = _ep_from_basename(name)
+
+    if season is None:
+        season = _season_from_text(path)
+    if episode is None and parent:
+        # 有的分享用目录名标集号：EP01/xxx.mkv
+        episode = _ep_from_basename(basename(parent))
+        if episode is None:
+            m = _RE_SXXEYY.search(parent.upper())
+            if m and _valid_ep(int(m.group(2))):
+                episode = int(m.group(2))
+                season = season or int(m.group(1))
+
+    if episode is None:
+        season = None
+    elif season is None:
+        season = default_season or 1
+
+    quality_path = path
+    return MediaInfo(
+        season=season,
+        episode=episode,
+        quality=quality_score(quality_path),
+        quality_text=quality_label(quality_path),
+        is_video=ext_of(name) in VIDEO_EXTS,
+        is_archive=ext_of(name) in ARCHIVE_EXTS,
+    )
+
+
+def unit_key(kind: str, season: int | None, episode: int | None) -> str:
+    if kind == "movie" or episode is None:
+        return "MOVIE"
+    return f"S{int(season or 1):02d}E{int(episode):02d}"
+
+
+def pretty_unit(unit: str) -> str:
+    if unit == "MOVIE":
+        return "正片"
+    m = re.match(r"S(\d+)E(\d+)$", unit)
+    if m:
+        s, e = int(m.group(1)), int(m.group(2))
+        return f"第{e}集" if s == 1 else f"S{s}E{e:02d}"
+    return unit
+
+
+# ------------------------------------------------------------------ 标题中的进度
+
+_RE_PROGRESS = [
+    re.compile(r"更新(?:至|到)?\s*(?:第)?\s*0*(\d{1,3})\s*[集话]"),
+    re.compile(r"更新\s*(?:至|到)?\s*EP?\s*0*(\d{1,3})(?![0-9])"),
+    re.compile(r"更(?:新)?至\s*0*(\d{1,3})(?![0-9])"),
+    re.compile(r"全\s*0*(\d{1,3})\s*[集话]"),
+    re.compile(r"0*(\d{1,3})\s*集全"),
+    re.compile(r"S\d{1,2}E0*\d{1,3}\s*[-~至到]\s*E?0*(\d{1,3})(?![0-9])"),
+    re.compile(r"[\[【(（]\s*0*(\d{1,2})\s*[-~至到]\s*0*(\d{1,3})\s*[\]】)）]"),
+]
+
+
+def parse_title_progress(title: str) -> int | None:
+    """从分享标题里推断最新集号，如 '更新至28集' → 28。推断不出返回 None。"""
+    best: int | None = None
+    for i, rx in enumerate(_RE_PROGRESS):
+        for m in rx.finditer(title):
+            groups = [g for g in m.groups() if g is not None]
+            n = int(groups[-1])
+            if _valid_ep(n) and (best is None or n > best):
+                best = n
+    return best
+
+
+# ------------------------------------------------------------------ 标题清洗
+
+_YEAR_RE = re.compile(r"(?<!\d)(19|20)\d{2}(?!\d)")
+
+
+def clean_title(title: str) -> str:
+    """'新聊斋‎ (2026)' → '新聊斋'；用于生成搜索关键词与目录名。"""
+    t = title.replace("\u200e", "").replace("\u200f", "").strip()
+    t = re.sub(r"[\s]*[\(（\[【]\s*(?:19|20)\d{2}\s*[\)）\]】]", "", t)
+    t = re.sub(r"[\s]*(?:19|20)\d{2}[\s]*$", "", t)
+    t = t.strip(" 《》<>《》\"'“”")
+    return t.strip()
+
+
+def extract_year(text: str) -> str:
+    m = _YEAR_RE.search(text or "")
+    return m.group(0) if m else ""
+
+
+def year_matches(text: str, year: str) -> bool:
+    """标题里出现 4 位年份且与目标年份不一致 → False；没出现年份 → True。"""
+    if not year:
+        return True
+    years = _YEAR_RE.findall(text or "")
+    # findall 只返回分组，重新找完整年份
+    full = re.findall(r"(?<!\d)(?:19|20)\d{2}(?!\d)", text or "")
+    if not full:
+        return True
+    return year in full
+
+
+def sanitize_dir_name(name: str) -> str:
+    """夸克目录名去掉 Windows/夸克不友好字符。"""
+    t = re.sub(r'[\\/:*?"<>|\r\n\t]', " ", name or "")
+    t = re.sub(r"\s+", " ", t).strip(" .")
+    return t or "未命名"

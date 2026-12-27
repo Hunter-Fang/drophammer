@@ -1,0 +1,16 @@
+# 飞牛 fnOS「Docker → Compose」可直接粘贴；也可本地 `docker compose up -d`
+services:
+  zhuigeng:
+    build: .
+    image: zhuigeng:0.1.0
+    container_name: zhuigeng
+    restart: unless-stopped
+    ports:
+      - "8668:8668"
+    volumes:
+      # 飞牛上建议改成绝对路径，例如 /vol1/1000/docker/zhuigeng/data:/data
+      - ./data:/data
+    environment:
+      - TZ=Asia/Shanghai
+      - ZHUIGENG_DATA_DIR=/data
+      - ZHUIGENG_SCHEDULER=1

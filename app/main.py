@@ -1,0 +1,704 @@
+"""FastAPI 入口：REST API + 单页前端静态托管 + 后台调度。"""
+from __future__ import annotations
+
+import base64
+import io
+import json
+import os
+import platform
+import shutil
+import threading
+import time as _time
+from contextlib import asynccontextmanager
+from typing import Any
+
+import qrcode
+import qrcode.image.svg
+from fastapi import Body, FastAPI, HTTPException, Query
+from fastapi.responses import FileResponse, JSONResponse, Response
+from pydantic import BaseModel, Field
+
+from . import config, db, douban, quark
+from .douban import DoubanError
+from .downloader import (
+    DownloadError,
+    browse_dir,
+    check_path,
+    downloader,
+    in_download_window,
+    local_dir_for_watch,
+    make_subdir,
+    roots_info,
+)
+from .http import UpstreamError
+from .quark import QuarkApiError, QuarkClient, normalize_dir
+from .scheduler import Scheduler
+from .watcher import BusyError, Watcher
+
+watcher = Watcher()
+scheduler = Scheduler(watcher)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    db.init_db()
+    downloader.start()
+    if config.SCHEDULER_ENABLED:
+        scheduler.start()
+    yield
+    scheduler.stop()
+
+
+app = FastAPI(title="追更 · 夸克网盘自动追更", version=config.APP_VERSION, lifespan=lifespan)
+
+
+@app.exception_handler(QuarkApiError)
+async def _quark_err(_request, exc: QuarkApiError):
+    return JSONResponse(status_code=400, content={"detail": str(exc)})
+
+
+@app.exception_handler(DoubanError)
+async def _douban_err(_request, exc: DoubanError):
+    return JSONResponse(status_code=400, content={"detail": str(exc)})
+
+
+@app.exception_handler(UpstreamError)
+async def _upstream_err(_request, exc: UpstreamError):
+    return JSONResponse(status_code=502, content={"detail": f"外部服务异常: {exc}"})
+
+
+@app.exception_handler(BusyError)
+async def _busy_err(_request, exc: BusyError):
+    return JSONResponse(status_code=409, content={"detail": str(exc)})
+
+
+@app.exception_handler(DownloadError)
+async def _download_err(_request, exc: DownloadError):
+    return JSONResponse(status_code=400, content={"detail": str(exc)})
+
+
+# ------------------------------------------------------------------ 模型
+
+class CookieIn(BaseModel):
+    cookie: str = ""
+
+
+class WatchIn(BaseModel):
+    title: str = ""
+    douban_id: str = ""
+    year: str = ""
+    kind: str = "tv"
+    season: int = 1
+    keywords: str = ""
+    target_dir: str = ""
+    include_words: str = ""
+    exclude_words: str = ""
+    quality_pref: str = "auto"
+    max_candidates: int = 4
+    max_saves_per_run: int = 30
+    allow_archive: bool = False
+    auto_save: bool = False
+    enabled: bool = True
+    interval_minutes: int = 360
+
+
+class WatchPatch(BaseModel):
+    title: str | None = None
+    douban_id: str | None = None
+    year: str | None = None
+    kind: str | None = None
+    season: int | None = None
+    keywords: str | None = None
+    target_dir: str | None = None
+    include_words: str | None = None
+    exclude_words: str | None = None
+    quality_pref: str | None = None
+    max_candidates: int | None = None
+    max_saves_per_run: int | None = None
+    allow_archive: bool | None = None
+    auto_save: bool | None = None
+    enabled: bool | None = None
+    interval_minutes: int | None = None
+
+
+class RunIn(BaseModel):
+    dry_run: bool = True
+
+
+class DirIn(BaseModel):
+    path: str
+
+
+# ------------------------------------------------------------------ 工具
+
+def _public_account() -> dict:
+    a = db.get_account()
+    return {
+        "bound": a["bound"], "nickname": a.get("nickname", ""), "uid": a.get("uid", ""),
+        "bound_at": a.get("bound_at", ""), "status": a.get("status", "unbound"),
+        "status_message": a.get("status_message", ""), "last_check_at": a.get("last_check_at", ""),
+    }
+
+
+def _qr_data_uri(text: str) -> str:
+    img = qrcode.make(text, image_factory=qrcode.image.svg.SvgPathImage, box_size=10, border=2)
+    buf = io.BytesIO()
+    img.save(buf)
+    return "data:image/svg+xml;base64," + base64.b64encode(buf.getvalue()).decode()
+
+
+def _bound_client() -> QuarkClient:
+    a = db.get_account(include_cookie=True)
+    if not a.get("cookie") or a.get("status") != "ok" or not a.get("bound"):
+        raise QuarkApiError("尚未绑定夸克网盘")
+    return QuarkClient(a["cookie"])
+
+
+def _validate_watch_payload(data: dict) -> dict:
+    if "kind" in data and data["kind"] not in ("tv", "movie", "anime"):
+        raise HTTPException(400, "kind 只能是 tv / movie / anime")
+    if "quality_pref" in data and data["quality_pref"] not in ("auto", "4k", "1080p"):
+        raise HTTPException(400, "quality_pref 只能是 auto / 4k / 1080p")
+    if "target_dir" in data and data["target_dir"] is not None:
+        data["target_dir"] = normalize_dir(data["target_dir"]) if data["target_dir"].strip() else ""
+    if "season" in data and data["season"] is not None:
+        if data["season"] < 1 or data["season"] > 50:
+            raise HTTPException(400, "季号需在 1~50 之间")
+    if "interval_minutes" in data and data["interval_minutes"] is not None:
+        if data["interval_minutes"] < 10:
+            raise HTTPException(400, "巡检间隔不能少于 10 分钟（也请体谅搜索站）")
+    if "max_candidates" in data and data["max_candidates"] is not None:
+        data["max_candidates"] = max(1, min(10, int(data["max_candidates"])))
+    if "max_saves_per_run" in data and data["max_saves_per_run"] is not None:
+        data["max_saves_per_run"] = max(0, min(200, int(data["max_saves_per_run"])))
+    return data
+
+
+# ------------------------------------------------------------------ 基础
+
+@app.get("/")
+def index():
+    return FileResponse(config.STATIC_DIR / "index.html")
+
+
+@app.get("/api/health")
+def health():
+    return {"ok": True, "version": config.APP_VERSION}
+
+
+@app.get("/api/status")
+def status():
+    watches = db.list_watches()
+    return {
+        "version": config.APP_VERSION,
+        "account": _public_account(),
+        "busy": watcher.is_busy(),
+        "active_run_id": watcher.active_run_id,
+        "active_watch_id": watcher.active_watch_id,
+        "watch_count": len(watches),
+        "enabled_count": sum(1 for w in watches if w["enabled"]),
+        "scheduler_enabled": config.SCHEDULER_ENABLED,
+        "runtime": _env_info(),
+        "window_open": in_download_window(str(db.get_settings().get("download_window") or "")),
+    }
+
+
+# ------------------------------------------------------------------ 夸克：绑定
+
+@app.post("/api/quark/qr/start")
+def quark_qr_start():
+    info = quark.qr_start()
+    info["qr_svg"] = _qr_data_uri(info["qr_url"])
+    return info
+
+
+@app.get("/api/quark/qr/poll")
+def quark_qr_poll(token: str = Query(...), request_id: str = Query(...)):
+    res = quark.qr_poll(token, request_id)
+    if res.get("state") != "ok":
+        return res
+    # ticket 是一次性的：后面任何一步失败都要把原因明确返回给前端，而不是让 UI 误显示"过期"
+    try:
+        ex = quark.qr_exchange(res["ticket"])
+    except Exception as e:  # noqa: BLE001
+        print(f"[qr_exchange] failed: {e}", flush=True)
+        return {"state": "failed", "message": f"扫码已确认，但换取登录态失败：{e}"}
+    # 认证 Cookie（__pus）已经到手：账号信息只用于显示昵称，校验失败不阻断绑定
+    nickname, uid = ex.get("nickname", ""), ex.get("uid", "")
+    try:
+        info = QuarkClient(ex["cookie"]).account_info()
+        nickname = info.get("nickname") or nickname
+        uid = info.get("uid") or uid
+    except Exception as e:  # noqa: BLE001
+        print(f"[qr_exchange] account_info check failed (binding anyway): {e}", flush=True)
+    db.save_account(ex["cookie"], nickname, uid)
+    db.add_log("account", "success", "已扫码绑定夸克网盘", f"账号：{nickname or '未知'}")
+    return {"state": "ok", "message": "绑定成功", "account": _public_account()}
+
+
+@app.post("/api/quark/cookie")
+def quark_bind_cookie(body: CookieIn):
+    cookie = body.cookie.strip()
+    if len(cookie) < 20 or "=" not in cookie:
+        raise QuarkApiError("Cookie 看起来不完整，请复制完整的请求头 Cookie")
+    info = QuarkClient(cookie).account_info()
+    db.save_account(cookie, info.get("nickname", ""), info.get("uid", ""))
+    db.add_log("account", "success", "已通过 Cookie 绑定夸克网盘", f"账号：{info.get('nickname') or '未知'}")
+    return {"ok": True, "account": _public_account()}
+
+
+@app.post("/api/quark/unbind")
+def quark_unbind():
+    db.clear_account()
+    db.add_log("account", "warn", "已解除夸克网盘绑定")
+    return {"ok": True}
+
+
+# ------------------------------------------------------------------ 夸克：目录
+
+@app.get("/api/quark/dirs")
+def quark_dirs(path: str = "/"):
+    client = _bound_client()
+    p = normalize_dir(path)
+    fid = "0" if p == "/" else (client.resolve_dir(p) or "")
+    if not fid:
+        raise HTTPException(404, f"目录不存在: {p}")
+    items = client.list_dir(fid)
+    dirs = []
+    for it in items:
+        if it.get("dir"):
+            name = str(it.get("file_name") or "")
+            dirs.append({"name": name, "path": f"{p.rstrip('/')}/{name}"})
+    dirs.sort(key=lambda d: d["name"])
+    parent = normalize_dir(p.rsplit("/", 1)[0]) if p != "/" else None
+    files = [str(it.get("file_name") or "") for it in items if not it.get("dir")]
+    return {"path": p, "parent": parent, "dirs": dirs, "file_count": len(files), "files_sample": files[:8]}
+
+
+@app.post("/api/quark/mkdir")
+def quark_mkdir(body: DirIn):
+    client = _bound_client()
+    p = normalize_dir(body.path)
+    if p == "/":
+        raise HTTPException(400, "路径无效")
+    fid = client.mkdir(p)
+    return {"ok": True, "path": p, "fid": fid}
+
+
+# ------------------------------------------------------------------ 豆瓣
+
+@app.get("/api/douban/lookup")
+def douban_lookup(id: str = Query(...)):
+    return douban.lookup(id)
+
+
+# ------------------------------------------------------------------ 追更 CRUD
+
+def _decorate_watch(w: dict) -> dict:
+    w = dict(w)
+    saved = db.list_saved_items(w["id"])
+    w["saved_count"] = len(saved)
+    w["saved_units"] = [s["unit"] for s in saved]
+    latest = db.latest_run(w["id"])
+    w["last_run_id"] = latest["id"] if latest else None
+    w["last_run_status"] = latest["status"] if latest else ""
+    w["last_run_dry"] = bool(latest["dry_run"]) if latest else False
+    w["last_run_time"] = latest["started_at"] if latest else ""
+    w["download_stats"] = db.download_stats(w["id"])
+    try:
+        w["local_dir"] = local_dir_for_watch(w, db.get_settings()) or ""
+    except Exception:  # noqa: BLE001
+        w["local_dir"] = ""
+    return w
+
+
+@app.get("/api/watches")
+def watches_list():
+    return {"watches": [_decorate_watch(w) for w in db.list_watches()]}
+
+
+@app.get("/api/watches/{watch_id}")
+def watch_detail(watch_id: int):
+    w = db.get_watch(watch_id)
+    if not w:
+        raise HTTPException(404, "追更不存在")
+    out = _decorate_watch(w)
+    out["saved_items"] = db.list_saved_items(watch_id)
+    out["runs"] = db.list_runs(watch_id, limit=8)
+    for r in out["runs"]:
+        r.pop("detail", None)
+    return out
+
+
+@app.post("/api/watches")
+def watch_create(body: WatchIn):
+    data = _validate_watch_payload(body.model_dump())
+    if not data["title"].strip():
+        raise HTTPException(400, "标题不能为空")
+    if not data["keywords"].strip():
+        data["keywords"] = data["title"].strip()
+    w = db.create_watch(data)
+    return _decorate_watch(w)
+
+
+@app.put("/api/watches/{watch_id}")
+def watch_update(watch_id: int, body: WatchPatch):
+    if not db.get_watch(watch_id):
+        raise HTTPException(404, "追更不存在")
+    patch = {k: v for k, v in body.model_dump().items() if v is not None}
+    data = _validate_watch_payload(patch)
+    w = db.update_watch(watch_id, data)
+    return _decorate_watch(w)  # type: ignore[arg-type]
+
+
+@app.delete("/api/watches/{watch_id}")
+def watch_delete(watch_id: int, scope: str = "record"):
+    """scope: record 只删记录 | quark 仅删夸克云盘目录 | local 仅删 NAS 本地目录 | all 删云盘+本地"""
+    w = db.get_watch(watch_id)
+    if not w:
+        raise HTTPException(404, "追更不存在")
+    if scope not in ("record", "quark", "local", "all"):
+        raise HTTPException(400, "scope 只能是 record / quark / local / all")
+    notes: list[str] = []
+    settings = db.get_settings()
+
+    if scope in ("quark", "all"):
+        acct = db.get_account(include_cookie=True)
+        if not acct.get("cookie") or not acct.get("bound"):
+            notes.append("未绑定夸克网盘，跳过删除云盘")
+        else:
+            target = (w.get("target_dir") or "").strip()
+            if not target:
+                notes.append("该追更没有设置云盘目录，跳过")
+            else:
+                try:
+                    client = QuarkClient(acct["cookie"])
+                    fid = client.resolve_dir(target) or ""
+                    if not fid:
+                        notes.append(f"云盘目录不存在（已跳过）：{target}")
+                    else:
+                        task_id = client.delete_files([fid])
+                        if task_id:
+                            client.query_task(task_id)
+                        notes.append(f"已删除云盘目录：{target}")
+                        db.add_log("download", "info", f"已删除云盘目录：{w['title']}", target)
+                except Exception as e:  # noqa: BLE001
+                    raise HTTPException(400, f"删除云盘目录失败：{e}") from e
+
+    if scope in ("local", "all"):
+        root = (settings.get("download_root") or "").strip()
+        ldir = local_dir_for_watch(w, settings) or ""
+        if not root or not ldir:
+            notes.append("未设置本地下载目录，跳过删除 NAS 本地")
+        else:
+            try:
+                rr, ld = os.path.realpath(root), os.path.realpath(ldir)
+                if ld == rr or not ld.startswith(rr.rstrip("/\\") + os.sep):
+                    notes.append("本地目录不是下载根目录下的剧集子目录，已跳过（保护性限制）")
+                elif not os.path.isdir(ldir):
+                    notes.append(f"NAS 本地目录不存在（已跳过）：{ldir}")
+                else:
+                    shutil.rmtree(ldir)
+                    notes.append(f"已删除 NAS 本地目录：{ldir}")
+                    db.add_log("download", "info", f"已删除本地目录：{w['title']}", ldir)
+            except Exception as e:  # noqa: BLE001
+                raise HTTPException(400, f"删除 NAS 本地目录失败：{e}") from e
+
+    db.delete_watch(watch_id)
+    with db.connect() as conn:
+        conn.execute("DELETE FROM downloads WHERE watch_id = ?", (watch_id,))
+    db.add_log("system", "info", f"追更已删除：{w['title']}", f"范围={scope}" + ("；" + "；".join(notes) if notes else ""))
+    return {"ok": True, "scope": scope, "notes": notes}
+
+
+# ------------------------------------------------------------------ 巡检
+
+def _bg_run(watch_id: int, run_id: int, dry_run: bool, trigger: str = "manual") -> None:
+    try:
+        watcher.run_watch(watch_id, dry_run=dry_run, trigger=trigger, run_id=run_id)
+    except BusyError as e:
+        db.finish_run(run_id, "error", str(e), {})
+    except Exception as e:  # noqa: BLE001
+        db.finish_run(run_id, "error", f"巡检失败: {e}", {})
+
+
+@app.post("/api/watches/{watch_id}/run")
+def watch_run(watch_id: int, body: RunIn = Body(default_factory=RunIn)):
+    if not db.get_watch(watch_id):
+        raise HTTPException(404, "追更不存在")
+    if watcher.is_busy():
+        raise HTTPException(409, "已有巡检任务在运行，等它跑完再点")
+    run_id = db.create_run(watch_id, "manual", body.dry_run)
+    t = threading.Thread(target=_bg_run, args=(watch_id, run_id, body.dry_run), daemon=True)
+    t.start()
+    return {"run_id": run_id, "status": "running"}
+
+
+@app.get("/api/runs")
+def runs_list(limit: int = 30):
+    out = []
+    for r in db.list_runs(None, limit=min(100, max(1, limit))):
+        detail = r.get("detail") or {}
+        out.append({
+            "id": r["id"], "watch_id": r["watch_id"], "trigger": r["trigger"],
+            "dry_run": bool(r["dry_run"]), "started_at": r["started_at"],
+            "finished_at": r["finished_at"], "status": r["status"], "message": r["message"],
+            "watch_title": (detail.get("watch") or {}).get("title", ""),
+        })
+    return {"runs": out}
+
+
+@app.get("/api/runs/{run_id}")
+def run_detail(run_id: int):
+    r = db.get_run(run_id)
+    if not r:
+        raise HTTPException(404, "运行记录不存在")
+    r["dry_run"] = bool(r["dry_run"])
+    w = db.get_watch(r["watch_id"])
+    r["watch_title"] = w["title"] if w else ""
+    return r
+
+
+# ------------------------------------------------------------------ 设置
+
+@app.get("/api/settings")
+def settings_get():
+    return db.get_settings()
+
+
+@app.put("/api/settings")
+def settings_put(patch: dict[str, Any] = Body(...)):
+    allowed = set(config.DEFAULT_SETTINGS.keys())
+    clean: dict[str, Any] = {}
+    for k, v in patch.items():
+        if k not in allowed:
+            continue
+        if k in ("auto_create_dir", "default_auto_save", "year_strict", "download_auto"):
+            clean[k] = bool(v)
+        elif k in ("search_pages", "scan_candidates", "default_interval_minutes",
+                   "default_max_candidates", "default_max_saves", "download_retries"):
+            clean[k] = int(v)
+        elif k == "download_segments":
+            clean[k] = max(0, min(16, int(v if v not in (None, "") else 0)))
+        elif k == "download_concurrency":
+            clean[k] = max(1, min(4, int(v or 2)))
+        elif k == "download_reserve_gb":
+            clean[k] = max(0, min(100000, int(float(v or 0))))
+        elif k == "download_retry_interval":
+            clean[k] = max(1, min(600, int(float(v or 15))))
+        elif k == "download_rate_limit_mbps":
+            clean[k] = max(0.0, min(10000.0, float(v or 0)))
+        elif k == "download_same_name":
+            if str(v) not in ("skip", "overwrite", "keep"):
+                raise HTTPException(400, "download_same_name 只能是 skip / overwrite / keep")
+            clean[k] = str(v)
+        elif k == "download_window":
+            wv = str(v or "").strip()
+            if wv:
+                import re as _re
+                m = _re.fullmatch(r"(\d{1,2}:\d{2})\s*-\s*(\d{1,2}:\d{2})", wv)
+                if not m:
+                    raise HTTPException(400, "下载时段格式应为 HH:MM-HH:MM，例如 00:00-07:00，留空表示全天")
+                a, b = m.group(1).split(":"), m.group(2).split(":")
+                if not (0 <= int(a[0]) < 24 and 0 <= int(a[1]) < 60 and 0 <= int(b[0]) < 24 and 0 <= int(b[1]) < 60):
+                    raise HTTPException(400, "下载时段的小时/分钟超出范围")
+                wv = f"{int(a[0]):02d}:{a[1]}-{int(b[0]):02d}:{b[1]}"
+            clean[k] = wv
+        elif k == "library_root":
+            p = str(v or "").strip()
+            clean[k] = normalize_dir(p) if p else "/自动追更"
+        elif k == "download_root":
+            p = str(v or "").strip().rstrip("/\\")
+            if p:
+                info = check_path(p)
+                if not info["exists"] or not info["authorized"] or not info["writable"]:
+                    raise HTTPException(400, info["message"] or "本地下载目录不可用")
+            clean[k] = p
+        else:
+            clean[k] = str(v)
+    new = db.update_settings(clean)
+    downloader.apply_settings(new)
+    if clean:
+        db.add_log("settings", "info", "设置已更新", "、".join(sorted(clean.keys())))
+    return new
+
+
+# ------------------------------------------------------------------ 本地目录（应用已授权目录内）
+
+@app.get("/api/fs/roots")
+def fs_roots():
+    return {"roots": roots_info()}
+
+
+@app.get("/api/fs/dirs")
+def fs_dirs(path: str = ""):
+    return browse_dir(path or None)
+
+
+class FsPathIn(BaseModel):
+    path: str = ""
+
+
+@app.post("/api/fs/check")
+def fs_check(body: FsPathIn):
+    return check_path(body.path)
+
+
+@app.post("/api/fs/mkdir")
+def fs_mkdir(body: DirIn):
+    import os
+    target_path = os.path.normpath((body.path or "").strip())
+    parent, name = os.path.dirname(target_path), os.path.basename(target_path)
+    target = make_subdir(parent, name)
+    return {"ok": True, "path": target}
+
+
+# ------------------------------------------------------------------ 下载任务
+
+def _decorate_download(t: dict, watch_titles: dict[int, str]) -> dict:
+    t = dict(t)
+    t["watch_title"] = watch_titles.get(int(t.get("watch_id") or 0), "")
+    size = int(t.get("size") or 0)
+    done = int(t.get("downloaded") or 0)
+    t["percent"] = round(min(100.0, done * 100.0 / size), 1) if size > 0 and t["status"] != "done" else (100.0 if t["status"] == "done" else 0.0)
+    return t
+
+
+@app.get("/api/downloads")
+def downloads_list(limit: int = 200):
+    rows = db.list_downloads(limit=min(500, max(1, limit)))
+    titles = {w["id"]: w["title"] for w in db.list_watches()}
+    tasks = [_decorate_download(t, titles) for t in rows]
+    stats = db.download_stats()
+    total_speed = sum(int(t.get("speed") or 0) for t in tasks if t["status"] == "downloading")
+    return {
+        "tasks": tasks,
+        "stats": stats,
+        "total_speed": total_speed,
+        "active_id": downloader.active_id,
+        "active_ids": downloader.active_ids,
+        "window": str(db.get_settings().get("download_window") or ""),
+        "window_open": in_download_window(str(db.get_settings().get("download_window") or "")),
+    }
+
+
+@app.post("/api/downloads/cancel-all")
+def downloads_cancel_all():
+    n = downloader.cancel_all()
+    return {"ok": True, "canceled": n}
+
+
+@app.post("/api/downloads/clear")
+def downloads_clear():
+    res = downloader.clear_all()
+    return {"ok": True, **res}
+
+
+@app.post("/api/downloads/{dl_id}/retry")
+def downloads_retry(dl_id: int):
+    row = downloader.retry(dl_id)
+    if not row:
+        raise HTTPException(400, "只有失败或已取消的任务可以重试")
+    return {"ok": True, "task": row}
+
+
+@app.post("/api/downloads/{dl_id}/cancel")
+def downloads_cancel(dl_id: int):
+    if not downloader.cancel(dl_id):
+        raise HTTPException(400, "任务不在排队/下载中，无法取消")
+    return {"ok": True}
+
+
+@app.post("/api/watches/{watch_id}/download")
+def watch_download(watch_id: int):
+    """手动把某追更的夸克目录里「本地还没有」的文件加入下载队列。"""
+    if not db.get_watch(watch_id):
+        raise HTTPException(404, "追更不存在")
+    res = downloader.sync_watch(watch_id)
+    return res
+
+
+# ------------------------------------------------------------------ 日志与诊断
+
+LOG_CAT_LABELS = [("download", "下载与同步"), ("account", "账号与安全"),
+                  ("settings", "设置与存储"), ("system", "系统与更新")]
+LOG_LEVEL_LABELS = [("success", "成功"), ("info", "信息"), ("warn", "警告"), ("error", "失败")]
+
+
+def _env_info() -> dict:
+    acct = db.get_account()
+    settings = db.get_settings()
+    d = settings.get("download_root") or str(config.DATA_DIR)
+    free, total = 0, 0
+    probe = d
+    for cand in (d, str(config.DATA_DIR), "/"):
+        try:
+            if cand and os.path.isdir(cand):
+                free, total = shutil.disk_usage(cand)
+                probe = cand
+                break
+        except Exception:  # noqa: BLE001
+            continue
+    is_fnos = bool(os.environ.get("TRIM_APPNAME") or os.environ.get("TRIM_APPDEST"))
+    env_name = ("fnOS" if is_fnos else platform.system()) + " · " + (platform.machine() or "")
+    return {
+        "env": env_name,
+        "version": config.APP_VERSION,
+        "python": platform.python_version(),
+        "disk": {"path": probe, "free": free, "total": total, "used": max(0, total - free)},
+        "cookie": {"bound": bool(acct.get("bound")), "status": acct.get("status", "unbound"),
+                   "nickname": acct.get("nickname", ""), "message": acct.get("status_message", "")},
+        "windows": str(settings.get("download_window") or ""),
+    }
+
+
+@app.get("/api/logs")
+def logs_list(category: str = "", level: str = "", q: str = "", limit: int = 200):
+    rows = db.list_logs(category=category, level=level, q=q, limit=limit)
+    return {
+        "logs": rows,
+        "total": db.count_logs(),
+        "categories": [{"id": i, "label": l} for i, l in LOG_CAT_LABELS],
+        "levels": [{"id": i, "label": l} for i, l in LOG_LEVEL_LABELS],
+        "info": _env_info(),
+    }
+
+
+@app.post("/api/logs/clear")
+def logs_clear():
+    n = db.clear_logs()
+    db.add_log("system", "info", "日志已清空", f"清除 {n} 条")
+    return {"ok": True, "removed": n}
+
+
+@app.get("/api/diagnostics/export")
+def diagnostics_export():
+    info = _env_info()
+    settings = db.get_settings()
+    logs = db.list_logs(limit=300)
+    dls = db.list_downloads(limit=100)
+    watches = db.list_watches()
+    lines = [
+        "追更 · 诊断包",
+        f"导出时间：{db.now_iso()}",
+        "",
+        "== 环境 ==",
+        json.dumps(info, ensure_ascii=False, indent=2),
+        "",
+        "== 设置 ==",
+        json.dumps(settings, ensure_ascii=False, indent=2),
+        "",
+        f"== 追更（{len(watches)}）==",
+    ]
+    for w in watches:
+        lines.append(f"- #{w['id']} {w['title']} | 目录 {w['target_dir']} | 已存 {len(db.list_saved_items(w['id']))} | 状态 {w['last_status']} | {w['last_message']}")
+    lines += ["", f"== 下载记录（最近 {len(dls)}）=="]
+    for d in dls:
+        lines.append(f"- #{d['id']} [{d['status']}] {d['file_name']} | {d['downloaded']}/{d['size']} | {d['local_path']} | {d['error']}")
+    lines += ["", f"== 日志（最近 {len(logs)} 条）=="]
+    for lg in logs:
+        detail = (" | " + lg["detail"]) if lg.get("detail") else ""
+        lines.append(f"{lg['ts']} [{lg['category']}/{lg['level']}] {lg['title']}{detail}")
+    fname = "zhuigeng-diagnostics-" + _time.strftime("%Y%m%d-%H%M%S") + ".txt"
+    return Response(content="\n".join(lines), media_type="text/plain; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="{fname}"'})

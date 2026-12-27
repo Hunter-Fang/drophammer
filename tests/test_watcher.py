@@ -1,0 +1,202 @@
+"""巡检引擎端到端（使用假搜索源 + 假夸克客户端，不发真实网络请求）。"""
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from app import db
+from app.planner import ShareFile
+from app.sources.liumingye import SourceItem
+from app.watcher import Watcher
+
+FIXTURE = Path(__file__).parent / "fixtures" / "quark_share_demo.json"
+
+
+def fixture_files():
+    raw = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    return [
+        ShareFile(fid=f["fid"], fid_token=f["token"], name=f["name"], path=f["path"],
+                  parent_fid=f["parent"], size=f["size"])
+        for f in raw
+    ]
+
+
+class FakeSource:
+    def __init__(self, results=None):
+        self.results = results if results is not None else [
+            SourceItem(id="cand1", title="新聊斋 (2026) 4K 60FPS 高亮 [更新28集]", snippet="",
+                       created_at="2026-12-27T06:29:19.000Z"),
+        ]
+        self.resolve_calls = 0
+
+    def search(self, keyword, page=1, pan="quark", exact=True):
+        return self.results if page == 1 else []
+
+    def resolve_url(self, item_id, pan="quark", use_cache=True):
+        self.resolve_calls += 1
+        return "https://pan.quark.cn/s/c2c8044e601d"
+
+
+class FakeQuark:
+    instances = []
+    names = ["S01E01.mkv", "S01E02.mkv", "S01E03.mkv"]
+
+    def __init__(self, cookie=""):
+        self.cookie = cookie
+        self.save_calls = []
+        FakeQuark.instances.append(self)
+
+    def account_info(self):
+        return {"nickname": "测试号", "uid": "u-1", "member_type": "VIP"}
+
+    def share_token(self, pwd_id, passcode=""):
+        return {"code": 0, "status": 200, "data": {"stoken": "st-demo", "title": "X）亲斤丨L丨斋（2026）"}}
+
+    def share_tree(self, pwd_id, stoken, title="", **kw):
+        return SimpleNamespace(files=fixture_files(), title=title, truncated=False, dirs_scanned=2)
+
+    def resolve_dir(self, path):
+        return "target-fid"
+
+    def list_names_recursive(self, fid, **kw):
+        return list(self.names)
+
+    def mkdir(self, path):
+        return "new-fid"
+
+    def save_share(self, pwd_id, stoken, fid_list, fid_token_list, to_pdir_fid, pdir_fid="0"):
+        assert len(fid_list) == len(fid_token_list)
+        self.save_calls.append({
+            "pwd_id": pwd_id, "stoken": stoken, "fids": list(fid_list), "tokens": list(fid_token_list),
+            "to_pdir_fid": to_pdir_fid, "pdir_fid": pdir_fid,
+        })
+        return "task-1"
+
+    def query_task(self, task_id, timeout=90.0):
+        return {"status": 2, "save_as": {"save_as_top_fids": ["new1", "new2"]}}
+
+
+@pytest.fixture
+def patched(monkeypatch):
+    FakeQuark.instances.clear()
+    FakeQuark.names = ["S01E01.mkv", "S01E02.mkv", "S01E03.mkv"]
+    src = FakeSource()
+    monkeypatch.setattr("app.watcher.get_source", lambda: src)
+    monkeypatch.setattr("app.watcher.QuarkClient", FakeQuark)
+    return src
+
+
+def make_watch(**kw):
+    data = {
+        "title": "新聊斋", "douban_id": "36678425", "year": "2026", "kind": "tv",
+        "keywords": "新聊斋", "target_dir": "/影视/剧集/新聊斋 (2026)",
+        "auto_save": 1, "max_candidates": 4, "max_saves_per_run": 30,
+    }
+    data.update(kw)
+    return db.create_watch(data)
+
+
+def test_dry_run_unbound_uses_local_records(patched):
+    w = make_watch()
+    for n in (1, 2, 3):
+        db.upsert_saved_item(w["id"], f"S01E{n:02d}", 1, n, f"S01E{n:02d}.mkv",
+                             "https://pan.quark.cn/s/old", "旧记录", 30, 100)
+    run = Watcher().run_watch(w["id"], dry_run=True)
+    assert run["status"] == "ok"
+    assert "本次将补" in run["message"]
+    d = run["detail"]
+    assert d["existing_source"] == "local"
+    units = [s["unit"] for s in d["plan"]["saves"]]
+    assert "S01E01" not in units and "S01E03" not in units
+    assert len(units) == 25
+    assert all(inst.save_calls == [] for inst in FakeQuark.instances)
+
+
+def test_real_run_saves_only_missing(patched):
+    w = make_watch()
+    db.save_account("fake-cookie-string", "测试号", "u-1")
+    run = Watcher().run_watch(w["id"], dry_run=False)
+    assert run["status"] == "ok", run["message"]
+    d = run["detail"]
+    assert d["existing_source"] == "quark"
+    assert d["plan"]["existing_units"] == ["S01E01", "S01E02", "S01E03"]
+    assert d["plan"]["missing_units"] == [f"S01E{n:02d}" for n in range(4, 29)]
+
+    fq = FakeQuark.instances[-1]
+    # 缺失 25 集全部被安排转存，且按分享内目录分组（主版本一个目录，个别集来自备用版本目录）
+    total_saved = sum(len(c["fids"]) for c in fq.save_calls)
+    assert total_saved == 25
+    assert 1 <= len(fq.save_calls) <= 2
+    assert all(c["to_pdir_fid"] == "target-fid" for c in fq.save_calls)
+    assert all(c["pwd_id"] == "c2c8044e601d" and c["stoken"] == "st-demo" for c in fq.save_calls)
+    assert all(fid for c in fq.save_calls for fid in c["fids"])
+    assert all(tok for c in fq.save_calls for tok in c["tokens"])
+
+    # 记账：25 条 saved_items，且下次会被识别为已存
+    saved = db.saved_units(w["id"])
+    assert len(saved) == 25
+    assert "S01E04" in saved and "S01E28" in saved
+    # 写回 last_run / target_fid
+    w2 = db.get_watch(w["id"])
+    assert w2["last_status"] == "ok"
+    assert w2["target_fid"] == "target-fid"
+    assert "已转存 25 个" in w2["last_message"]
+
+    # 第二次运行：网盘目录已有全部集 → 不再转存
+    FakeQuark.names = [f"S01E{n:02d}.mkv" for n in range(1, 29)]
+    before = [len(i.save_calls) for i in FakeQuark.instances]
+    run2 = Watcher().run_watch(w["id"], dry_run=False)
+    assert run2["status"] == "ok"
+    assert "无需补更" in run2["message"]
+    assert len(FakeQuark.instances[-1].save_calls) == 0
+    assert run2["detail"]["plan"]["saves"] == []
+
+
+def test_empty_target_dir_ignores_stale_local_records(patched, monkeypatch):
+    """网盘里目标目录还没建：要按空目录起算，不能被旧的本地记录挡住。"""
+
+    class NoDirQuark(FakeQuark):
+        def resolve_dir(self, path):
+            return None
+
+    monkeypatch.setattr("app.watcher.QuarkClient", NoDirQuark)
+    w = make_watch()
+    db.save_account("fake-cookie-string", "测试号", "u-1")
+    for n in range(1, 29):
+        db.upsert_saved_item(w["id"], f"S01E{n:02d}", 1, n, f"{n:02d}.mkv", "u", "旧记录", 0, 1)
+    run = Watcher().run_watch(w["id"], dry_run=False)
+    d = run["detail"]
+    assert d["existing_source"] == "empty_dir"
+    assert len(d["plan"]["saves"]) == 27          # 夹具里可解析出的 27 个单元
+    assert d["target_fid"] == "new-fid"           # 自动建目录后的 fid
+
+
+def test_real_run_unbound_errors(patched):
+    w = make_watch()
+    run = Watcher().run_watch(w["id"], dry_run=False)
+    assert run["status"] == "error"
+    assert "绑定" in run["message"]
+
+
+def test_no_search_results(monkeypatch):
+    src = FakeSource(results=[])
+    monkeypatch.setattr("app.watcher.get_source", lambda: src)
+    monkeypatch.setattr("app.watcher.QuarkClient", FakeQuark)
+    w = make_watch()
+    run = Watcher().run_watch(w["id"], dry_run=True)
+    assert run["status"] == "empty"
+    assert "没有搜到" in run["message"]
+
+
+def test_year_filter_excludes_old_show(monkeypatch):
+    src = FakeSource(results=[
+        SourceItem(id="old", title="新聊斋 (2005) 全40集", snippet="", created_at="2026-12-01T00:00:00Z"),
+        SourceItem(id="tr", title="新聊斋 (2026) 预告片", snippet="", created_at="2026-12-02T00:00:00Z"),
+    ])
+    monkeypatch.setattr("app.watcher.get_source", lambda: src)
+    monkeypatch.setattr("app.watcher.QuarkClient", FakeQuark)
+    w = make_watch(target_dir="/x")
+    run = Watcher().run_watch(w["id"], dry_run=True)
+    assert run["status"] == "empty"
+    assert "过滤" in run["message"]

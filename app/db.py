@@ -1,0 +1,639 @@
+"""SQLite 存储层：连接、建表、CRUD。每个调用独立短连接，WAL 模式，线程安全。"""
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+from . import config
+
+_local = threading.local()
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS account (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    cookie TEXT NOT NULL DEFAULT '',
+    nickname TEXT NOT NULL DEFAULT '',
+    uid TEXT NOT NULL DEFAULT '',
+    bound_at TEXT NOT NULL DEFAULT '',
+    last_check_at TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'unbound',
+    status_message TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS watches (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    title TEXT NOT NULL,
+    douban_id TEXT NOT NULL DEFAULT '',
+    year TEXT NOT NULL DEFAULT '',
+    kind TEXT NOT NULL DEFAULT 'tv',
+    season INTEGER NOT NULL DEFAULT 1,
+    keywords TEXT NOT NULL DEFAULT '',
+    target_dir TEXT NOT NULL DEFAULT '',
+    target_fid TEXT NOT NULL DEFAULT '',
+    include_words TEXT NOT NULL DEFAULT '',
+    exclude_words TEXT NOT NULL DEFAULT '',
+    quality_pref TEXT NOT NULL DEFAULT 'auto',
+    max_candidates INTEGER NOT NULL DEFAULT 4,
+    max_saves_per_run INTEGER NOT NULL DEFAULT 30,
+    allow_archive INTEGER NOT NULL DEFAULT 0,
+    auto_save INTEGER NOT NULL DEFAULT 0,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    interval_minutes INTEGER NOT NULL DEFAULT 360,
+    last_run_at TEXT NOT NULL DEFAULT '',
+    last_status TEXT NOT NULL DEFAULT '',
+    last_message TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS saved_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    watch_id INTEGER NOT NULL,
+    unit TEXT NOT NULL,
+    season INTEGER,
+    episode INTEGER,
+    file_name TEXT NOT NULL DEFAULT '',
+    share_url TEXT NOT NULL DEFAULT '',
+    candidate_title TEXT NOT NULL DEFAULT '',
+    quality INTEGER NOT NULL DEFAULT 0,
+    size INTEGER NOT NULL DEFAULT 0,
+    saved_at TEXT NOT NULL DEFAULT ''
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_saved_watch_unit ON saved_items(watch_id, unit);
+CREATE TABLE IF NOT EXISTS runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    watch_id INTEGER NOT NULL,
+    trigger TEXT NOT NULL DEFAULT 'manual',
+    dry_run INTEGER NOT NULL DEFAULT 0,
+    started_at TEXT NOT NULL DEFAULT '',
+    finished_at TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'running',
+    message TEXT NOT NULL DEFAULT '',
+    detail TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS idx_runs_watch ON runs(watch_id, id);
+CREATE TABLE IF NOT EXISTS url_cache (
+    candidate_id TEXT PRIMARY KEY,
+    share_url TEXT NOT NULL DEFAULT '',
+    fetched_at TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS downloads (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    watch_id INTEGER NOT NULL DEFAULT 0,
+    unit TEXT NOT NULL DEFAULT '',
+    file_name TEXT NOT NULL DEFAULT '',
+    quark_fid TEXT NOT NULL DEFAULT '',
+    size INTEGER NOT NULL DEFAULT 0,
+    local_path TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'queued',
+    downloaded INTEGER NOT NULL DEFAULT 0,
+    speed INTEGER NOT NULL DEFAULT 0,
+    error TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT '',
+    started_at TEXT NOT NULL DEFAULT '',
+    finished_at TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts TEXT NOT NULL DEFAULT '',
+    category TEXT NOT NULL DEFAULT 'system',
+    level TEXT NOT NULL DEFAULT 'info',
+    title TEXT NOT NULL DEFAULT '',
+    detail TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_logs_id ON logs(id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_dl_unique ON downloads(watch_id, file_name, local_path);
+CREATE INDEX IF NOT EXISTS idx_dl_watch ON downloads(watch_id, status);
+"""
+
+
+def now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def connect() -> sqlite3.Connection:
+    conn = sqlite3.connect(config.DB_PATH, timeout=15)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA busy_timeout=8000")
+    return conn
+
+
+def init_db() -> None:
+    config.DATA_DIR.mkdir(parents=True, exist_ok=True)
+    with connect() as conn:
+        conn.executescript(SCHEMA)
+        conn.execute("INSERT OR IGNORE INTO account (id) VALUES (1)")
+        # 兼容：旧库缺列时补列
+        cols = {r["name"] for r in conn.execute("PRAGMA table_info(watches)")}
+        for col, ddl in {
+            "target_fid": "TEXT NOT NULL DEFAULT ''",
+            "allow_archive": "INTEGER NOT NULL DEFAULT 0",
+            "season": "INTEGER NOT NULL DEFAULT 1",
+        }.items():
+            if col not in cols:
+                conn.execute(f"ALTER TABLE watches ADD COLUMN {col} {ddl}")
+
+
+# ---------------------------------------------------------------- settings
+
+def get_settings() -> dict:
+    with connect() as conn:
+        rows = conn.execute("SELECT key, value FROM settings").fetchall()
+    stored = {r["key"]: json.loads(r["value"]) for r in rows}
+    merged = json.loads(json.dumps(config.DEFAULT_SETTINGS))
+    stored_cats = stored.get("category_dirs")
+    for k, v in stored.items():
+        if isinstance(merged.get(k), dict) and isinstance(v, dict):
+            merged[k].update(v)
+        else:
+            merged[k] = v
+    # 迁移（0.3.0 起不再按 剧集/电影/动漫 分类，只有一个 library_root）：
+    # 旧版 category_dirs / quark_root → 推导出唯一根目录
+    if "library_root" not in stored:
+        root = ""
+        cats = stored_cats if isinstance(stored_cats, dict) else None
+        if cats:
+            tv = str(cats.get("tv") or "").strip().rstrip("/")
+            if tv:
+                root = tv.rsplit("/", 1)[0] or "/"
+            elif stored_cats == config.LEGACY_CATEGORY_DIRS:
+                root = "/自动追更"
+        elif isinstance(stored.get("quark_root"), str) and stored.get("quark_root").strip():
+            root = stored["quark_root"].strip().rstrip("/")
+        if root in ("/影视", "/影视/剧集"):
+            root = "/自动追更"          # 从没改过设置的旧安装：直接换成新的「自动追更」
+        if root:
+            merged["library_root"] = root
+    merged.pop("category_dirs", None)
+    merged.pop("quark_root", None)
+    return merged
+
+
+def update_settings(patch: dict) -> dict:
+    cur = get_settings()
+    with connect() as conn:
+        for k, v in patch.items():
+            if k not in config.DEFAULT_SETTINGS:
+                continue
+            cur[k] = v
+            conn.execute(
+                "INSERT INTO settings (key, value) VALUES (?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (k, json.dumps(v, ensure_ascii=False)),
+            )
+    return get_settings()
+
+
+# ---------------------------------------------------------------- account
+
+def get_account(include_cookie: bool = False) -> dict:
+    with connect() as conn:
+        row = conn.execute("SELECT * FROM account WHERE id = 1").fetchone()
+    if not row:
+        return {"bound": False, "status": "unbound", "nickname": "", "uid": ""}
+    d = dict(row)
+    d["bound"] = bool(d.get("cookie")) and d.get("status") == "ok"
+    if not include_cookie:
+        d.pop("cookie", None)
+    else:
+        d["cookie"] = d.get("cookie", "")
+    return d
+
+
+def save_account(cookie: str, nickname: str, uid: str, status: str = "ok", message: str = "") -> None:
+    ts = now_iso()
+    with connect() as conn:
+        conn.execute(
+            "UPDATE account SET cookie = ?, nickname = ?, uid = ?, bound_at = ?, last_check_at = ?, "
+            "status = ?, status_message = ? WHERE id = 1",
+            (cookie, nickname, uid, ts, ts, status, message),
+        )
+
+
+def set_account_status(status: str, message: str = "") -> None:
+    with connect() as conn:
+        conn.execute(
+            "UPDATE account SET status = ?, status_message = ?, last_check_at = ? WHERE id = 1",
+            (status, message, now_iso()),
+        )
+
+
+def clear_account() -> None:
+    with connect() as conn:
+        conn.execute(
+            "UPDATE account SET cookie = '', nickname = '', uid = '', bound_at = '', "
+            "status = 'unbound', status_message = '' WHERE id = 1"
+        )
+
+
+# ---------------------------------------------------------------- watches
+
+WATCH_FIELDS = [
+    "title", "douban_id", "year", "kind", "season", "keywords", "target_dir", "target_fid",
+    "include_words", "exclude_words", "quality_pref", "max_candidates", "max_saves_per_run",
+    "allow_archive", "auto_save", "enabled", "interval_minutes",
+]
+WATCH_DEFAULTS: dict[str, Any] = {
+    "title": "", "douban_id": "", "year": "", "kind": "tv", "season": 1, "keywords": "",
+    "target_dir": "", "target_fid": "", "include_words": "", "exclude_words": "",
+    "quality_pref": "auto", "max_candidates": 4, "max_saves_per_run": 30,
+    "allow_archive": 0, "auto_save": 0, "enabled": 1, "interval_minutes": 360,
+}
+
+
+def _clean_watch(data: dict) -> dict:
+    out = {}
+    for f in WATCH_FIELDS:
+        if f in data:
+            v = data[f]
+            if f in ("season", "max_candidates", "max_saves_per_run", "interval_minutes"):
+                v = int(v or 0) if str(v).strip() != "" else WATCH_DEFAULTS[f]
+            elif f in ("allow_archive", "auto_save", "enabled"):
+                v = 1 if v in (True, 1, "1", "true", "True", "on") else 0
+            elif f in ("title", "douban_id", "year", "kind", "keywords", "target_dir", "target_fid",
+                       "include_words", "exclude_words", "quality_pref"):
+                v = str(v if v is not None else "").strip()
+            out[f] = v
+    return out
+
+
+def list_watches() -> list[dict]:
+    with connect() as conn:
+        rows = conn.execute("SELECT * FROM watches ORDER BY id DESC").fetchall()
+    return [dict(r) for r in rows]
+
+
+def get_watch(watch_id: int) -> dict | None:
+    with connect() as conn:
+        row = conn.execute("SELECT * FROM watches WHERE id = ?", (watch_id,)).fetchone()
+    return dict(row) if row else None
+
+
+def create_watch(data: dict) -> dict:
+    d = _clean_watch(data)
+    if not d.get("title"):
+        raise ValueError("标题不能为空")
+    d.setdefault("season", 1)
+    ts = now_iso()
+    cols = list(d.keys())
+    with connect() as conn:
+        cur = conn.execute(
+            f"INSERT INTO watches ({','.join(cols)}, created_at, updated_at) "
+            f"VALUES ({','.join('?' for _ in cols)}, ?, ?)",
+            [*[d[c] for c in cols], ts, ts],
+        )
+        wid = cur.lastrowid
+    return get_watch(wid)  # type: ignore[return-value]
+
+
+def update_watch(watch_id: int, data: dict) -> dict | None:
+    d = _clean_watch(data)
+    if not d:
+        return get_watch(watch_id)
+    ts = now_iso()
+    sets = ", ".join(f"{k} = ?" for k in d)
+    with connect() as conn:
+        conn.execute(
+            f"UPDATE watches SET {sets}, updated_at = ? WHERE id = ?",
+            [*d.values(), ts, watch_id],
+        )
+    return get_watch(watch_id)
+
+
+def delete_watch(watch_id: int) -> None:
+    with connect() as conn:
+        conn.execute("DELETE FROM watches WHERE id = ?", (watch_id,))
+        conn.execute("DELETE FROM saved_items WHERE watch_id = ?", (watch_id,))
+        conn.execute("DELETE FROM runs WHERE watch_id = ?", (watch_id,))
+
+
+def touch_watch_result(watch_id: int, status: str, message: str) -> None:
+    with connect() as conn:
+        conn.execute(
+            "UPDATE watches SET last_run_at = ?, last_status = ?, last_message = ?, updated_at = ? WHERE id = ?",
+            (now_iso(), status, message[:500], now_iso(), watch_id),
+        )
+
+
+def set_watch_status(watch_id: int, status: str, message: str) -> None:
+    """只更新状态/消息，不动 last_run_at（dry-run 预览用，不影响定时节奏）。"""
+    with connect() as conn:
+        conn.execute(
+            "UPDATE watches SET last_status = ?, last_message = ? WHERE id = ?",
+            (status, message[:500], watch_id),
+        )
+
+
+def due_watches() -> list[dict]:
+    """启用中、且到了巡检时间的订阅。"""
+    now = datetime.now(timezone.utc)
+    out = []
+    for w in list_watches():
+        if not w["enabled"]:
+            continue
+        last = w["last_run_at"]
+        if not last:
+            out.append(w)
+            continue
+        try:
+            dt = datetime.fromisoformat(last)
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+        except ValueError:
+            out.append(w)
+            continue
+        if now - dt >= timedelta(minutes=max(1, int(w["interval_minutes"] or 360))):
+            out.append(w)
+    return out
+
+
+# ---------------------------------------------------------------- saved items
+
+def upsert_saved_item(watch_id: int, unit: str, season: int | None, episode: int | None,
+                      file_name: str, share_url: str, candidate_title: str,
+                      quality: int, size: int) -> None:
+    with connect() as conn:
+        conn.execute(
+            "INSERT INTO saved_items (watch_id, unit, season, episode, file_name, share_url, "
+            "candidate_title, quality, size, saved_at) VALUES (?,?,?,?,?,?,?,?,?,?) "
+            "ON CONFLICT(watch_id, unit) DO UPDATE SET season=excluded.season, episode=excluded.episode, "
+            "file_name=excluded.file_name, share_url=excluded.share_url, candidate_title=excluded.candidate_title, "
+            "quality=excluded.quality, size=excluded.size, saved_at=excluded.saved_at",
+            (watch_id, unit, season, episode, file_name, share_url, candidate_title, quality, size, now_iso()),
+        )
+
+
+def list_saved_items(watch_id: int) -> list[dict]:
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM saved_items WHERE watch_id = ? ORDER BY season, episode", (watch_id,)
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def saved_units(watch_id: int) -> dict[str, dict]:
+    return {r["unit"]: r for r in list_saved_items(watch_id)}
+
+
+# ---------------------------------------------------------------- runs
+
+def create_run(watch_id: int, trigger: str, dry_run: bool) -> int:
+    with connect() as conn:
+        cur = conn.execute(
+            "INSERT INTO runs (watch_id, trigger, dry_run, started_at) VALUES (?,?,?,?)",
+            (watch_id, trigger, 1 if dry_run else 0, now_iso()),
+        )
+        return cur.lastrowid
+
+
+def finish_run(run_id: int, status: str, message: str, detail: dict) -> None:
+    with connect() as conn:
+        conn.execute(
+            "UPDATE runs SET finished_at = ?, status = ?, message = ?, detail = ? WHERE id = ?",
+            (now_iso(), status, message[:1000], json.dumps(detail, ensure_ascii=False), run_id),
+        )
+
+
+def get_run(run_id: int) -> dict | None:
+    with connect() as conn:
+        row = conn.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
+    if not row:
+        return None
+    d = dict(row)
+    try:
+        d["detail"] = json.loads(d.get("detail") or "{}")
+    except ValueError:
+        d["detail"] = {}
+    return d
+
+
+def list_runs(watch_id: int | None = None, limit: int = 20) -> list[dict]:
+    with connect() as conn:
+        if watch_id:
+            rows = conn.execute(
+                "SELECT * FROM runs WHERE watch_id = ? ORDER BY id DESC LIMIT ?", (watch_id, limit)
+            ).fetchall()
+        else:
+            rows = conn.execute("SELECT * FROM runs ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+    out = []
+    for r in rows:
+        d = dict(r)
+        try:
+            d["detail"] = json.loads(d.get("detail") or "{}")
+        except ValueError:
+            d["detail"] = {}
+        out.append(d)
+    return out
+
+
+def latest_run(watch_id: int) -> dict | None:
+    runs = list_runs(watch_id, limit=1)
+    return runs[0] if runs else None
+
+
+# ---------------------------------------------------------------- url cache
+
+def cache_get_url(candidate_id: str, max_age_hours: float = 12) -> str | None:
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT share_url, fetched_at FROM url_cache WHERE candidate_id = ?", (candidate_id,)
+        ).fetchone()
+    if not row:
+        return None
+    try:
+        fetched = datetime.fromisoformat(row["fetched_at"])
+        if fetched.tzinfo is None:
+            fetched = fetched.replace(tzinfo=timezone.utc)
+        if datetime.now(timezone.utc) - fetched > timedelta(hours=max_age_hours):
+            return None
+    except ValueError:
+        return None
+    return row["share_url"] or None
+
+
+def cache_put_url(candidate_id: str, share_url: str) -> None:
+    with connect() as conn:
+        conn.execute(
+            "INSERT INTO url_cache (candidate_id, share_url, fetched_at) VALUES (?,?,?) "
+            "ON CONFLICT(candidate_id) DO UPDATE SET share_url=excluded.share_url, fetched_at=excluded.fetched_at",
+            (candidate_id, share_url, now_iso()),
+        )
+
+
+# ---------------------------------------------------------------- downloads
+
+DL_FIELDS = ("status", "downloaded", "speed", "error", "started_at", "finished_at",
+             "quark_fid", "size", "unit", "local_path")
+
+
+def upsert_download(watch_id: int, unit: str, file_name: str, quark_fid: str,
+                    size: int, local_path: str, force: bool = False) -> tuple[dict, bool]:
+    """创建下载任务；若已存在同 (watch,文件名,本地路径) 的记录：已完成/进行中则复用（force 时覆盖已完成的），
+    失败/取消则重置为排队。返回 (row, 是否新入队)。"""
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM downloads WHERE watch_id = ? AND file_name = ? AND local_path = ?",
+            (watch_id, file_name, local_path),
+        ).fetchone()
+        if row:
+            d = dict(row)
+            if d["status"] in ("done", "queued", "downloading") and not (force and d["status"] == "done"):
+                return d, False
+            ts = now_iso()
+            conn.execute(
+                "UPDATE downloads SET status='queued', downloaded=0, speed=0, error='', "
+                "quark_fid=?, size=?, unit=?, created_at=?, started_at='', finished_at='' WHERE id=?",
+                (quark_fid, size, unit, ts, d["id"]),
+            )
+            # 注意：必须在同一个连接里重新读（外层 with 还没 commit，另开连接读不到新状态）
+            fresh = conn.execute("SELECT * FROM downloads WHERE id=?", (d["id"],)).fetchone()
+            return dict(fresh), True  # type: ignore[arg-type]
+        ts = now_iso()
+        cur = conn.execute(
+            "INSERT INTO downloads (watch_id, unit, file_name, quark_fid, size, local_path, status, created_at) "
+            "VALUES (?,?,?,?,?,?,'queued',?)",
+            (watch_id, unit, file_name, quark_fid, size, local_path, ts),
+        )
+        did = cur.lastrowid
+    return get_download(did), True  # type: ignore[return-value]
+
+
+def get_download(dl_id: int) -> dict | None:
+    with connect() as conn:
+        row = conn.execute("SELECT * FROM downloads WHERE id = ?", (dl_id,)).fetchone()
+    return dict(row) if row else None
+
+
+def list_downloads(watch_id: int | None = None, status: str | None = None, limit: int = 300) -> list[dict]:
+    sql = "SELECT * FROM downloads WHERE 1=1"
+    args: list = []
+    if watch_id:
+        sql += " AND watch_id = ?"
+        args.append(watch_id)
+    if status:
+        sql += " AND status = ?"
+        args.append(status)
+    sql += " ORDER BY id DESC LIMIT ?"
+    args.append(limit)
+    with connect() as conn:
+        rows = conn.execute(sql, args).fetchall()
+    return [dict(r) for r in rows]
+
+
+def update_download(dl_id: int, **fields) -> None:
+    clean = {k: v for k, v in fields.items() if k in DL_FIELDS}
+    if not clean:
+        return
+    sets = ", ".join(f"{k} = ?" for k in clean)
+    with connect() as conn:
+        conn.execute(f"UPDATE downloads SET {sets} WHERE id = ?", [*clean.values(), dl_id])
+
+
+def reset_stale_downloads() -> int:
+    """进程启动时调用：上次停在 downloading 的任务重新排队（应用升级/重启后自动续下），
+    queued 的本来就会被重新入队。"""
+    with connect() as conn:
+        cur = conn.execute(
+            "UPDATE downloads SET status='queued', downloaded=0, speed=0, started_at='', "
+            "error='服务重启，已自动重新排队' WHERE status='downloading'"
+        )
+        return cur.rowcount
+
+
+def clear_finished_downloads() -> int:
+    with connect() as conn:
+        cur = conn.execute(
+            "DELETE FROM downloads WHERE status IN ('done','failed','canceled')"
+        )
+        return cur.rowcount
+
+
+def download_stats(watch_id: int | None = None) -> dict:
+    sql = "SELECT status, COUNT(*) AS n FROM downloads"
+    args: list = []
+    if watch_id:
+        sql += " WHERE watch_id = ?"
+        args.append(watch_id)
+    sql += " GROUP BY status"
+    with connect() as conn:
+        rows = conn.execute(sql, args).fetchall()
+    out = {"done": 0, "queued": 0, "downloading": 0, "failed": 0, "canceled": 0}
+    for r in rows:
+        out[r["status"]] = r["n"]
+    return out
+
+
+def delete_downloads_by_status(statuses: tuple[str, ...]) -> int:
+    marks = ",".join("?" for _ in statuses)
+    with connect() as conn:
+        cur = conn.execute(f"DELETE FROM downloads WHERE status IN ({marks})", statuses)
+        return cur.rowcount
+
+
+def delete_all_downloads() -> int:
+    with connect() as conn:
+        cur = conn.execute("DELETE FROM downloads")
+        return cur.rowcount
+
+
+# ---------------------------------------------------------------- logs（应用内日志，供「日志与诊断」）
+
+LOG_CATEGORIES = ("download", "account", "settings", "system")
+LOG_LEVELS = ("success", "info", "warn", "error")
+
+
+def add_log(category: str, level: str, title: str, detail: str = "") -> None:
+    if category not in LOG_CATEGORIES:
+        category = "system"
+    if level not in LOG_LEVELS:
+        level = "info"
+    try:
+        with connect() as conn:
+            conn.execute(
+                "INSERT INTO logs (ts, category, level, title, detail) VALUES (?,?,?,?,?)",
+                (now_iso(), category, level, (title or "")[:200], (detail or "")[:2000]),
+            )
+            # 只保留最近 2000 条
+            conn.execute(
+                "DELETE FROM logs WHERE id IN (SELECT id FROM logs ORDER BY id DESC LIMIT -1 OFFSET 2000)"
+            )
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def list_logs(category: str = "", level: str = "", q: str = "", limit: int = 200) -> list[dict]:
+    sql = "SELECT * FROM logs WHERE 1=1"
+    args: list = []
+    if category:
+        sql += " AND category = ?"
+        args.append(category)
+    if level:
+        sql += " AND level = ?"
+        args.append(level)
+    if q:
+        sql += " AND (title LIKE ? OR detail LIKE ?)"
+        like = f"%{q}%"
+        args.extend([like, like])
+    sql += " ORDER BY id DESC LIMIT ?"
+    args.append(max(1, min(1000, int(limit or 200))))
+    with connect() as conn:
+        rows = conn.execute(sql, args).fetchall()
+    return [dict(r) for r in rows]
+
+
+def count_logs() -> int:
+    with connect() as conn:
+        row = conn.execute("SELECT COUNT(*) AS n FROM logs").fetchone()
+    return int(row["n"]) if row else 0
+
+
+def clear_logs() -> int:
+    with connect() as conn:
+        cur = conn.execute("DELETE FROM logs")
+        return cur.rowcount
