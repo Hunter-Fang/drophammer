@@ -88,7 +88,7 @@ textarea{resize:vertical;min-height:78px;font-family:ui-monospace,Consolas,monos
 .top-right{margin-left:auto;display:flex;align-items:center;gap:var(--s-2);flex:none}
 .acct{display:inline-flex;align-items:center;gap:var(--s-2);border:1px solid var(--line);background:var(--surface);padding:var(--s-2) var(--s-3);border-radius:var(--r-pill);font-size:var(--fs-12);max-width:200px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transition:border-color var(--t-fast) var(--ease)}
 .acct:hover{border-color:var(--ink-3)}
-.icobtn{display:inline-flex;align-items:center;gap:var(--s-2);border:0;background:transparent;padding:var(--s-2) var(--s-3);border-radius:var(--r-sm);font-size:var(--fs-12);color:var(--ink-2);transition:background var(--t-fast) var(--ease),color var(--t-fast) var(--ease)}
+.icobtn{display:inline-flex;align-items:center;gap:var(--s-2);border:0;background:transparent;padding:var(--s-2) var(--s-3);border-radius:var(--r-sm);font-size:var(--fs-12);color:var(--ink-2);text-decoration:none;transition:background var(--t-fast) var(--ease),color var(--t-fast) var(--ease)}
 .icobtn:hover{color:var(--ink);background:var(--hover)}
 .dot{width:7px;height:7px;border-radius:50%;background:var(--ink-3);flex:none}
 .dot.on{background:var(--ok)} .dot.bad{background:var(--err)}
@@ -380,6 +380,7 @@ footer.foot{color:var(--ink-3);font-size:var(--fs-12);text-align:center;margin-t
     </nav>
     <div class="top-right">
       <span id="busyChip" class="busy" aria-live="polite"><svg class="mascot" data-mascot="work"></svg>巡检中</span>
+      <a class="icobtn" href="https://wj.qq.com/s2/29220868/qyjg/" target="_blank" rel="noreferrer" aria-label="打开问卷反馈"><span data-icon="chat"></span><span class="lbl">反馈</span></a>
       <button class="icobtn" onclick="openLogs()" aria-label="打开日志与诊断"><span data-icon="terminal"></span><span class="lbl">日志</span></button>
       <button id="acctChip" class="acct" onclick="openBind()" aria-label="夸克网盘账号绑定"><span class="dot" id="acctDot" aria-hidden="true"></span><span id="acctText">未绑定夸克</span></button>
     </div>
@@ -516,6 +517,7 @@ footer.foot{color:var(--ink-3);font-size:var(--fs-12);text-align:center;margin-t
 
     <div class="notice mt-4">
       大锤追更（DropHammer）只做「找资源 → 增量转存到你自己的夸克网盘 → 下载到本地」的自动化，不提供资源。搜索站为第三方站点，已内置限速；请不要把服务暴露到公网。
+      <div class="mt-2">哪里不顺手、想要什么功能？<a href="https://wj.qq.com/s2/29220868/qyjg/" target="_blank" rel="noreferrer">花两分钟填个问卷</a>，我会逐条看。</div>
     </div>
   </section>
 
@@ -745,6 +747,7 @@ var ICONS = {
   history: "M3 12a9 9 0 1 0 3-6.7M3 4v4h4M12 8v4l3 2",
   sliders: "M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M8 15v4",
   terminal: "M5 7l4 4-4 4M12 15h7",
+  chat: "M5 5h14a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-7l-4 3v-3H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1z",
   folder: "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z",
   tv: "M4 6h16v11H4zM9 20h6",
   film: "M4 5h16v14H4zM8 5v14M16 5v14M4 9h4M4 15h4M16 9h4M16 15h4",
