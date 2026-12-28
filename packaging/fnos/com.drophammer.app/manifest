@@ -1,4 +1,4 @@
-appname               = drophammer
+appname               = com.drophammer.app
 version               = 1.1.2
 display_name          = 大锤追更
 desc                  = 录入豆瓣影音 ID，自动去资源站找夸克分享，对比你网盘目标目录后只把缺失集数增量转存进夸克网盘，并可自动下载到 NAS 本地。分片与并发全自动、断点续传。内置 Python 运行时，原生应用，不需要 Docker。
@@ -8,7 +8,7 @@ maintainer            = hunterfang
 maintainer_url        = https://hunterfang.com/
 os_min_version        = 1.1.3100
 desktop_uidir         = ui
-desktop_applaunchname = drophammer.main
+desktop_applaunchname = com.drophammer.app.Application
 service_port          = 8668
 checkport             = true
 ctl_stop              = true

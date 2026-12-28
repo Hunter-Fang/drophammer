@@ -29,7 +29,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 FNOS = Path(__file__).resolve().parent
-PKG = FNOS / "drophammer"
+PKG = FNOS / "com.drophammer.app"
 ASSETS = FNOS / "assets"
 BUILD = ROOT / ".build"
 DIST = ROOT / "dist" / "fnos"
@@ -69,6 +69,15 @@ def find_fnpack() -> str:
     if exe:
         return exe
     raise SystemExit("找不到 fnpack：请放到 tools/fnpack/fnpack.exe 或设置 FNPACK_BIN")
+
+
+def manifest_appname() -> str:
+    """包名（应用唯一标识）：fnpack 的产物文件名、以及应用中心校验的包名都由它决定。"""
+    text = (PKG / "manifest").read_text(encoding="utf-8")
+    m = re.search(r"^appname\s*=\s*(\S+)", text, re.M)
+    if not m:
+        raise SystemExit("manifest 缺少 appname")
+    return m.group(1)
 
 
 def manifest_version() -> str:
@@ -203,7 +212,7 @@ def run_fnpack(signed: bool = False) -> Path:
     print("\n".join(tail.strip().splitlines()[-6:]))
     if proc.returncode != 0:
         raise SystemExit("fnpack build 失败")
-    fpk = PKG / f"{PKG.name}.fpk"
+    fpk = PKG / f"{manifest_appname()}.fpk"
     if not fpk.exists():
         raise SystemExit("fnpack 未生成 fpk")
     return fpk
@@ -337,7 +346,7 @@ def repackage(raw_fpk: Path, version: str) -> Path:
         mtext = re.sub(r"(?m)^checksum\s*=\s*\S+", f"checksum              = {md5}", mtext, count=1)
 
     DIST.mkdir(parents=True, exist_ok=True)
-    out_fpk = DIST / f"{PKG.name}-{version}-x86.fpk"
+    out_fpk = DIST / f"{manifest_appname()}-{version}-x86.fpk"
 
     with gzip.GzipFile(filename=str(out_fpk), mode="wb", mtime=0) as gz:
         with tarfile.open(fileobj=gz, mode="w", format=tarfile.PAX_FORMAT) as tf:
@@ -428,7 +437,7 @@ def main() -> None:
     raw_fpk = run_fnpack(signed=signed)
     if signed:
         DIST.mkdir(parents=True, exist_ok=True)
-        out = DIST / f"{PKG.name}-{version}-x86-signed.fpk"
+        out = DIST / f"{manifest_appname()}-{version}-x86-signed.fpk"
         shutil.copy2(raw_fpk, out)
     else:
         out = repackage(raw_fpk, version)

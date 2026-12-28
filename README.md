@@ -4,7 +4,7 @@
 
 装在飞牛 fnOS 上的个人追更工具：**录入豆瓣影音 ID → 自动找夸克资源 → 对比你网盘里已有的集数 → 只把缺失的增量转存进夸克 → 再下载到 NAS 本地**。一个页面管完，原生 FPK 安装，不需要 Docker，不需要 Agent / LLM。
 
-**📦 下载**：[最新 Release](https://github.com/Hunter-Fang/drophammer/releases/latest) → `drophammer-<版本>-x86.fpk`，安装步骤见下方「安装（飞牛 fnOS）」。
+**📦 下载**：[最新 Release](https://github.com/Hunter-Fang/drophammer/releases/latest) → `com.drophammer.app-<版本>-x86.fpk`，安装步骤见下方「安装（飞牛 fnOS）」。
 
 > 仅用于个人管理你有权保存的内容。不内置、不提供任何影视资源；搜索站是第三方站点，已内置低频限速。
 
@@ -47,7 +47,7 @@
 
 ## 安装（飞牛 fnOS）
 
-1. 到 [Releases](https://github.com/Hunter-Fang/drophammer/releases/latest) 下载 `drophammer-<版本>-x86.fpk`（x86_64 架构，别的架构需自行换 arm64 运行时重打）。
+1. 到 [Releases](https://github.com/Hunter-Fang/drophammer/releases/latest) 下载 `com.drophammer.app-<版本>-x86.fpk`（x86_64 架构，别的架构需自行换 arm64 运行时重打）。
 2. 飞牛「应用中心 → 右上角设置/更多 → 手动安装应用」→ 选择 fpk → 选择存储空间 → 安装。
 3. 完成后桌面出现「大锤追更」图标，点开浏览器打开 `http://<NAS>:8668/`。
 
@@ -55,19 +55,27 @@
 
 - 包内自带 Python 3.12 运行时与依赖，**不依赖 NAS 的 Python/pip/Docker/外网**；数据在应用专属目录（`/vol{n}/@appdata/drophammer`），卸载时选择保留即可保留账号与记录。
 - 端口固定 **8668**（`manifest.service_port`，启动前检查占用）。
-- 当前发布包是 `fnpack --nosign` 的**未签名包**，手动安装可用、不能提交应用中心上架。
+- GitHub Release 上的是**未签名包**，手动安装可用；提交应用中心上架的**签名包**用 `build_fpk.py --signed` 产出（需先 `fnpack cert import`）。
 - 最低系统版本声明为 fnOS `1.1.3100`（开发设备为 fnOS 1.2.1202 / x86_64）。
 - 应用以专用低权限用户运行；读取本地目录需要你在「应用中心 → 大锤追更 → 应用设置 → 授权目录」里授权，**授权后重启一次应用**生效。
 
 ---
 
-### 从 v1.0.0（追更）升级
+### 历代包名与数据迁移
 
-v1.0.0 的应用名是 `zhuigeng`，数据在 `/vol{n}/@appdata/zhuigeng/data.db`；1.1.0 更名为 `drophammer`，数据目录变成 `/vol{n}/@appdata/drophammer`——**两个应用的数据目录互相独立**，装 1.1.0 不会自动继承旧数据。把旧数据接过来的步骤：
+应用唯一标识（manifest 的 `appname`）决定安装目录和数据目录，改名等于换了一个应用——**数据不会自动继承**。历史上有三个标识：
 
-1. 在飞牛里停掉旧版「追更」，用 SSH 或文件管理把 `/vol{n}/@appdata/zhuigeng/data.db` 复制到一个新应用读得到的位置（例如本地下载目录）。
-2. 装好 1.1.0，进「设置 → 数据与备份」，在「从备份恢复」里填这个路径，点恢复。追更计划、转存记录、下载记录、设置和夸克绑定都会回来。
-3. 确认无误后卸载旧版「追更」。
+| 版本 | appname | 数据目录 |
+| --- | --- | --- |
+| v1.0.0（追更） | `zhuigeng` | `/vol{n}/@appdata/zhuigeng` |
+| v1.1.0 ~ v1.1.2 | `drophammer` | `/vol{n}/@appdata/drophammer` |
+| 上架版（应用中心） | `com.drophammer.app` | `/vol{n}/@appdata/com.drophammer.app` |
+
+把旧数据接到新版本：
+
+1. 在飞牛里停掉旧版，用 SSH 或文件管理把旧数据目录里的 `data.db` 复制到一个新应用读得到的位置（例如本地下载目录）。
+2. 装好新版本，进「设置 → 数据与备份」，在「从备份恢复」里填这个路径，点恢复。追更计划、转存记录、下载记录、设置和夸克绑定都会回来。
+3. 确认无误后卸载旧版。
 
 （旧版如果是 Docker 跑的，环境变量 `ZHUIGENG_*` 仍然兼容，数据目录不变，直接换镜像即可。）
 
@@ -139,7 +147,7 @@ v1.0.0 的应用名是 `zhuigeng`，数据在 `/vol{n}/@appdata/zhuigeng/data.db
 
 - **自动快照**：启动时、以及卸载前 / 升级前（fnOS 钩子）各打一份快照，每个位置滚动保留最近 5 份。快照用 SQLite 在线备份生成，是自包含的单文件。
 - **两个位置**：① 应用数据目录内的 `backup/`（升级、回滚兜底）；② 本地下载目录下的 `.drophammer/backup/`——媒体目录不会被卸载删掉，所以重装后还能接回来。没设置本地下载目录时只有 ①。
-- **自动接回**：启动时发现库是空的（全新安装），就按时间倒序找有效快照，也会看老版本应用名（`zhuigeng`）的 appdata 和所有已授权目录，找到就自动恢复，并在「追更」页顶部提示。
+- **自动接回**：启动时发现库是空的（全新安装），就按时间倒序找有效快照，也会看历代应用名（`zhuigeng`、`drophammer`）的 appdata 和所有已授权目录，找到就自动恢复，并在「追更」页顶部提示。
 
 手动操作在「设置 → 数据与备份」：立即备份、导出备份文件、查看快照列表并恢复、或者直接填一个旧 `data.db` 的路径恢复。恢复前会自动给当前数据再打一份回退快照；恢复会拒绝「不是本项目的库」和损坏的文件，有巡检或下载在进行时也会拒绝。
 
@@ -196,7 +204,7 @@ python -m venv .venv
 .venv/bin/python packaging/fnos/build_fpk.py
 ```
 
-`build_fpk.py`：组装 `app/` → `fnpack build --nosign` → 修包（Windows 打包丢失执行位：外层 `cmd/*` 改 755；内层 `app.tgz` 并入运行时并保留 exec 位与符号链接；重算 `manifest.checksum`）→ 校验文件非空与关键内容 → 输出 `dist/fnos/drophammer-<版本>-x86.fpk`。
+`build_fpk.py`：组装 `app/` → `fnpack build --nosign` → 修包（Windows 打包丢失执行位：外层 `cmd/*` 改 755；内层 `app.tgz` 并入运行时并保留 exec 位与符号链接；重算 `manifest.checksum`）→ 校验文件非空与关键内容 → 输出 `dist/fnos/com.drophammer.app-<版本>-x86.fpk`；加 `--signed` 则把运行时并进 `app/` 后由 fnpack 一次性产出**签名包**（不再修包）。
 
 ## 目录
 
@@ -218,7 +226,7 @@ run.py  Dockerfile  docker-compose.yml  requirements*.txt
 - 夸克走网页端非公开接口、搜索站为第三方站点，均可能随时改版；失效时界面会给出 code/message，按提示重试或等适配更新。
 - 扫码会话经自动补全 `__puus` 后可用于下载；若夸克调整策略，可能需改用浏览器 Cookie。
 - 读取网盘目标目录时最多递归 4 层、5000 个文件；超出会在运行记录里提示“增量判断可能不完整”。
-- 仅提供 x86_64 预构建包；未签名。
+- 仅提供 x86_64 预构建包；GitHub Release 为未签名包，应用中心版本为签名包。
 - 本项目**不提供、不存储、不分发任何影视资源**，不绕过付费/版权保护；请确保你有权保存所下载内容，并遵守当地法律法规及网盘服务条款。使用产生的任何后果由使用者自行承担。
 
 ## 致谢

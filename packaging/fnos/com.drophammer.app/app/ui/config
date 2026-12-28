@@ -1,6 +1,6 @@
 {
   ".url": {
-    "drophammer.main": {
+    "com.drophammer.app.Application": {
       "title": "大锤追更",
       "icon": "images/icon_{0}.png",
       "type": "url",

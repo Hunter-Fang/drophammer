@@ -28,7 +28,7 @@ SNAPSHOT_SUFFIX = ".db"
 KEEP = 5
 EXTERNAL_DIR_PARTS = (".drophammer", "backup")
 # 老版本用过的应用名：它们的 appdata 里可能留着同结构的库
-LEGACY_APPDATA_NAMES = ("drophammer", "zhuigeng")
+LEGACY_APPDATA_NAMES = ("com.drophammer.app", "drophammer", "zhuigeng")
 
 # 启动时自动接回的结果（给 /api/status 用，界面据此提示）
 AUTO_RESTORED: dict | None = None
