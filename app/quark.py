@@ -135,12 +135,15 @@ def qr_poll(token: str, request_id: str = "") -> dict:
             return {"state": "ok", "ticket": ticket, "message": msg}
         return {"state": "waiting", "message": msg or "等待确认"}
     mapping = {
-        50004001: "waiting",
+        50004001: "waiting",     # 还没扫码
         50004002: "expired",
         50004003: "failed",
         50004004: "canceled",
     }
     state = mapping.get(status, "waiting")
+    if state == "waiting":
+        # 等待态不把接口原始文案（如 "Query result is empty"）带给界面，避免看着像报错
+        return {"state": "waiting", "message": ""}
     return {"state": state, "message": f"{msg} (status={status})" if status else msg}
 
 

@@ -537,7 +537,6 @@ footer.foot{color:var(--ink-3);font-size:var(--fs-12);text-align:center;margin-t
           <button class="btn primary" id="qrBtn" onclick="startQr()">获取二维码</button>
           <p id="qrState" class="small muted mt-3"></p>
           <p id="qrCount" class="small muted mt-1"></p>
-          <p id="qrDebug" class="small mono faint break-all mt-2"></p>
         </div>
       </div>
       <div class="divider">或者粘贴浏览器 Cookie</div>
@@ -1532,9 +1531,9 @@ async function unbind(){
 }
 var QR_TTL = 300;
 function resetQrUi(){
-  $("qrImg").style.display = "none"; $("qrImg").removeAttribute("src");
+  $("qrImg").classList.add("hidden"); $("qrImg").removeAttribute("src");
   $("qrBtn").textContent = "获取二维码"; $("qrState").textContent = "";
-  $("qrCount").textContent = ""; $("qrDebug").textContent = "";
+  $("qrCount").textContent = "";
 }
 function stopQr(){
   if (S.qrTimer){ clearInterval(S.qrTimer); S.qrTimer = null; }
@@ -1545,25 +1544,25 @@ function tickQrCountdown(){
   if (!S.qr) return;
   var left = QR_TTL - Math.floor((Date.now() - S.qr.startedAt) / 1000);
   if (left <= 0){
-    stopQr(); $("qrImg").style.display = "none";
+    stopQr(); $("qrImg").classList.add("hidden");
     $("qrState").textContent = "二维码已过期，请重新获取"; $("qrCount").textContent = "";
     $("qrBtn").textContent = "重新获取二维码"; return;
   }
   $("qrCount").textContent = "有效期剩余 " + Math.floor(left / 60) + ":" + (left % 60 < 10 ? "0" : "") + (left % 60);
 }
 function qrDead(text){
-  stopQr(); $("qrImg").style.display = "none";
+  stopQr(); $("qrImg").classList.add("hidden");
   $("qrState").textContent = text; $("qrCount").textContent = "";
-  $("qrBtn").textContent = "重新获取二维码"; $("qrDebug").textContent = "";
+  $("qrBtn").textContent = "重新获取二维码";
 }
 async function startQr(){
   stopQr();
-  $("qrBtn").classList.add("loading"); $("qrImg").style.display = "none";
-  $("qrState").textContent = "正在获取二维码…"; $("qrCount").textContent = ""; $("qrDebug").textContent = "";
+  $("qrBtn").classList.add("loading"); $("qrImg").classList.add("hidden");
+  $("qrState").textContent = "正在获取二维码…"; $("qrCount").textContent = ""; S.qrFails = 0;
   try {
     var r = await api("/api/quark/qr/start", { method: "POST" });
     r.startedAt = Date.now(); S.qr = r;
-    $("qrImg").src = r.qr_svg; $("qrImg").style.display = "block";
+    $("qrImg").src = r.qr_svg; $("qrImg").classList.remove("hidden");
     $("qrState").textContent = "用夸克 App 扫一扫，并在手机上确认";
     $("qrBtn").textContent = "重新获取二维码";
     tickQrCountdown();
@@ -1575,8 +1574,13 @@ async function startQr(){
 async function pollQr(){
   var cur = S.qr; if (!cur) return;
   var r;
-  try { r = await api("/api/quark/qr/poll?token=" + encodeURIComponent(cur.token) + "&request_id=" + encodeURIComponent(cur.request_id)); }
-  catch(e){ if (S.qr === cur) $("qrDebug").textContent = "轮询出错：" + e.message; return; }
+  try { r = await api("/api/quark/qr/poll?token=" + encodeURIComponent(cur.token) + "&request_id=" + encodeURIComponent(cur.request_id)); S.qrFails = 0; }
+  catch(e){
+    if (S.qr !== cur) return;
+    S.qrFails = (S.qrFails || 0) + 1;
+    if (S.qrFails >= 3) $("qrState").textContent = "网络不稳定，正在重试…";
+    return;
+  }
   if (S.qr !== cur) return;
   if (r.state === "ok"){
     stopQr(); $("qrState").textContent = "绑定成功";
@@ -1584,7 +1588,7 @@ async function pollQr(){
   } else if (r.state === "expired") qrDead("二维码已过期，请重新获取");
   else if (r.state === "canceled") qrDead("已在手机上取消登录");
   else if (r.state === "failed") qrDead("登录失败：" + (r.message || "请重新获取二维码"));
-  else { $("qrState").textContent = "等待扫码…"; $("qrDebug").textContent = r.message ? ("接口：" + r.message) : ""; }
+  else { $("qrState").textContent = "等待扫码…"; }
 }
 async function bindCookie(){
   var btn = $("cookieBtn"); btn.classList.add("loading");
