@@ -11,7 +11,8 @@ r"""把「大锤追更 DropHammer」打成飞牛 fnOS 原生 FPK（无 Docker）
          可执行文件保留 755、符号链接保留；目录 755、普通文件 644
        - 重算 manifest.checksum（= md5(app.tgz)）
 用法
-  .venv/bin/python packaging/fnos/build_fpk.py      # Windows 用 .venv\Scripts\python.exe
+  .venv/bin/python packaging/fnos/build_fpk.py            # 未签名包（本地调试）
+  .venv/bin/python packaging/fnos/build_fpk.py --signed   # 签名包（提交应用中心；需先 fnpack cert import）
 """
 from __future__ import annotations
 
@@ -22,6 +23,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tarfile
 from pathlib import Path
 
@@ -93,7 +95,7 @@ def copy_tree(src: Path, dst: Path, ignore_names: set[str]) -> None:
             shutil.copy2(p, out)
 
 
-def assemble() -> None:
+def assemble(with_runtime: bool = False) -> None:
     if not RUNTIME_TGZ.exists():
         raise SystemExit(f"缺少运行时包 {RUNTIME_TGZ}（先下载 python-build-standalone 到 .build/）")
     if not SITE_PACKAGES.exists():
@@ -127,6 +129,11 @@ def assemble() -> None:
 
     (PKG / "wizard").mkdir(exist_ok=True)
 
+    # 3.1) 签名包必须「打包前」就把运行时放进 app/：签名之后不能再改包内容
+    if with_runtime:
+        n = extract_runtime()
+        print(f"[assemble] Python 运行时已解到 app/runtime（{n} 个条目）")
+
     # 4) 所有文本文件统一 LF（脚本在 Linux 上执行）
     for p in [PKG / "manifest", PKG / "app" / "ui" / "config",
               PKG / "config" / "privilege", PKG / "config" / "resource",
@@ -134,14 +141,63 @@ def assemble() -> None:
         if p.is_file():
             to_lf(p)
 
+    # 5) 生命周期脚本必须可执行：fnpack 按磁盘权限写包，签名包又不能事后修包，
+    #    所以这里统一置 755（仓库里是 644，Windows 检出还会丢位）
+    for p in sorted((PKG / "cmd").glob("*")):
+        if p.is_file():
+            os.chmod(p, 0o755)
+
     print(f"[assemble] app 代码 + site-packages + 图标 已就位（{PKG}）")
 
 
+def extract_runtime() -> int:
+    """把 Python 运行时解到 app/runtime，保留可执行位与相对符号链接。"""
+    dst_root = PKG / "app" / "runtime"
+    n = 0
+    with tarfile.open(RUNTIME_TGZ, "r:gz") as rt:
+        for m in rt.getmembers():
+            name = m.name
+            if not name.startswith("python/"):
+                continue
+            if any(name.startswith(p) for p in RUNTIME_EXCLUDE_PREFIXES):
+                continue
+            if any(part in RUNTIME_EXCLUDE_PARTS for part in name.split("/")):
+                continue
+            rel = name[len("python/"):]
+            if not rel:
+                continue
+            target = dst_root / rel
+            if m.issym():
+                target.parent.mkdir(parents=True, exist_ok=True)
+                ln = m.linkname
+                if ln.startswith("python/"):
+                    ln = ln[len("python/"):]
+                elif ln.startswith("/") and "/python/" in ln:
+                    # 绝对链接改写成 runtime 内的相对链接，别把构建机路径带进包
+                    rel_target = ln[ln.index("/python/") + len("/python/"):]
+                    ln = os.path.relpath(dst_root / rel_target, target.parent)
+                if target.is_symlink() or target.exists():
+                    target.unlink()
+                os.symlink(ln, target)
+            elif m.isdir():
+                target.mkdir(parents=True, exist_ok=True)
+            elif m.isfile():
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with rt.extractfile(m) as src, open(target, "wb") as out:
+                    shutil.copyfileobj(src, out)
+                os.chmod(target, 0o755 if (m.mode & 0o111) else 0o644)
+            else:
+                continue
+            n += 1
+    return n
+
+
 # --------------------------------------------------------------- fnpack 打包
-def run_fnpack() -> Path:
+def run_fnpack(signed: bool = False) -> Path:
     fnpack = find_fnpack()
-    print(f"[fnpack] {fnpack} build --nosign  (cwd={PKG})")
-    proc = subprocess.run([fnpack, "build", "--nosign"], cwd=str(PKG),
+    args = [fnpack, "build"] + ([] if signed else ["--nosign"])
+    print(f"[fnpack] {' '.join(args)}  (cwd={PKG})")
+    proc = subprocess.run(args, cwd=str(PKG),
                           capture_output=True, text=True, encoding="utf-8", errors="replace")
     tail = (proc.stdout or "") + (proc.stderr or "")
     print("\n".join(tail.strip().splitlines()[-6:]))
@@ -331,7 +387,7 @@ def verify(fpk: Path) -> None:
         mtext = outer.extractfile("manifest").read().decode("utf-8")
         app_bytes = outer.extractfile("app.tgz").read()
         md5 = hashlib.md5(app_bytes).hexdigest()
-        assert f"checksum              = {md5}" in mtext, "manifest checksum 不匹配"
+        assert re.search(rf"(?m)^checksum\s*=\s*{md5}\s*$", mtext), "manifest checksum 不匹配"
         with tarfile.open(fileobj=io.BytesIO(app_bytes), mode="r:gz") as inner:
             inner_names = {m.name: m for m in inner.getmembers()}
             for must in ("run.py", "app/main.py", "app/static/index.html", "ui/config",
@@ -360,12 +416,24 @@ def verify(fpk: Path) -> None:
 
 
 def main() -> None:
+    """默认打未签名包（本地调试用）；加 --signed 打签名包（提交应用中心用）。
+
+    签名包不能二次修包，所以运行时要在打包前就放进 app/，由 fnpack 一次性产出最终包。
+    """
+    signed = "--signed" in sys.argv
+    if signed and "--nosign" in sys.argv:
+        raise SystemExit("--signed 与 --nosign 不能同时用")
     version = manifest_version()
-    assemble()
-    raw_fpk = run_fnpack()
-    out = repackage(raw_fpk, version)
+    assemble(with_runtime=signed)
+    raw_fpk = run_fnpack(signed=signed)
+    if signed:
+        DIST.mkdir(parents=True, exist_ok=True)
+        out = DIST / f"{PKG.name}-{version}-x86-signed.fpk"
+        shutil.copy2(raw_fpk, out)
+    else:
+        out = repackage(raw_fpk, version)
     verify(out)
-    print(f"\n产物：{out}")
+    print(f"\n产物：{out}（{'已签名' if signed else '未签名'}）")
 
 
 if __name__ == "__main__":

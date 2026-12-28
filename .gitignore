@@ -23,3 +23,9 @@ packaging/fnos/drophammer/*.fpk
 tools/fnpack/fnpack*
 
 packaging/fnos/drophammer/app/LICENSE
+
+# 签名材料：私钥 / CSR / 证书绝不进仓库
+*.key
+*.csr
+*.crt
+*.pem
