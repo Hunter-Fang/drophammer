@@ -1,0 +1,15 @@
+#!/bin/bash
+# 升级前：打一份数据快照，便于回退
+# 数据在应用数据目录里，卸载流程会按用户选择处理；这里先往「本地下载目录/.drophammer/backup」
+# 再打一份快照——媒体目录不会被卸载删掉，重装后可以自动接回。失败不影响升级。
+APP_DIR="${TRIM_APPDEST:-$(cd "$(dirname "$0")/.." && pwd)/target}"
+DATA_DIR="${TRIM_PKGVAR:-$APP_DIR/var}"
+PY="$APP_DIR/runtime/bin/python3"
+[ -x "$PY" ] || exit 0
+[ -f "$APP_DIR/run.py" ] || exit 0
+export DROPHAMMER_DATA_DIR="$DATA_DIR"
+export PYTHONPATH="$APP_DIR/site-packages"
+export PYTHONDONTWRITEBYTECODE="1"
+mkdir -p "$DATA_DIR" 2>/dev/null
+"$PY" "$APP_DIR/run.py" --backup >> "$DATA_DIR/drophammer.log" 2>&1 || true
+exit 0

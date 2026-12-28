@@ -1,16 +1,18 @@
 # 飞牛 fnOS「Docker → Compose」可直接粘贴；也可本地 `docker compose up -d`
 services:
-  zhuigeng:
+  drophammer:
     build: .
-    image: zhuigeng:0.1.0
-    container_name: zhuigeng
+    image: drophammer:1.0.0
+    container_name: drophammer
     restart: unless-stopped
     ports:
       - "8668:8668"
     volumes:
-      # 飞牛上建议改成绝对路径，例如 /vol1/1000/docker/zhuigeng/data:/data
+      # 飞牛上建议改成绝对路径，例如 /vol1/1000/docker/drophammer/data:/data
       - ./data:/data
+      # 需要下载到 NAS 本地时，把目标目录挂进来并在界面「设置 → 本地下载」里选择它
+      # - /vol1/1000/video:/vol1/1000/video
     environment:
       - TZ=Asia/Shanghai
-      - ZHUIGENG_DATA_DIR=/data
-      - ZHUIGENG_SCHEDULER=1
+      - DROPHAMMER_DATA_DIR=/data
+      - DROPHAMMER_SCHEDULER=1

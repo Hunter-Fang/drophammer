@@ -16,7 +16,6 @@ from typing import Any
 
 from .episode import (
     MediaInfo,
-    basename,
     dirname,
     is_junk,
     parse_media,
@@ -292,7 +291,6 @@ def build_plan(kind: str, default_season: int, pref: str, allow_archive: bool,
     summaries: list[CandidateSummary] = []
     used_candidates = 0
 
-    by_id = {p.candidate.candidate_id: p for p in prepared}
     scored_ids = set()
     for _, p, picks, edition_label, q_label in scored:
         scored_ids.add(p.candidate.candidate_id)
@@ -382,16 +380,20 @@ def primary_q_label(ed: dict[str, Entry]) -> str:
     return max(labels.items(), key=lambda kv: kv[1])[0]
 
 
-def existing_from_names(names: list[str], kind: str, default_season: int) -> Existing:
-    """把网盘目录里的文件名列表变成 Existing（用于增量对比）。"""
+def existing_from_paths(paths: list[str], kind: str, default_season: int) -> Existing:
+    """把网盘目录里的文件「相对路径」列表变成 Existing（用于增量对比）。
+
+    必须用完整路径而不是文件名：目录名里的 Season 2 / 第二季 决定季号，
+    只看文件名会把 S02E05 误判成 S01E05（多季剧漏转存或重复转存）。
+    """
     units: set[str] = set()
     has_video = False
-    for name in names:
-        mi = parse_media(name, default_season)
+    for path in paths:
+        mi = parse_media(path, default_season)
         if mi.is_video:
             has_video = True
             if mi.episode is not None:
                 units.add(f"S{int(mi.season or 1):02d}E{int(mi.episode):02d}")
     if kind == "movie" and has_video:
         units.add("MOVIE")
-    return Existing(units=units, has_video=has_video, names=set(names))
+    return Existing(units=units, has_video=has_video, names=set(paths))

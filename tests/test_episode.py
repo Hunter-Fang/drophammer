@@ -10,7 +10,7 @@ from app.episode import (
     sanitize_dir_name,
     unit_key,
 )
-from app.planner import existing_from_names
+from app.planner import existing_from_paths
 
 
 @pytest.mark.parametrize("name,season,ep", [
@@ -102,11 +102,11 @@ def test_clean_title_and_dir():
 def test_unit_key_and_existing():
     assert unit_key("tv", 1, 5) == "S01E05"
     assert unit_key("movie", None, None) == "MOVIE"
-    ex = existing_from_names(
+    ex = existing_from_paths(
         ["新聊斋.2026.S01E01.1080p.mp4", "新聊斋.2026.S01E02.1080p.mp4", "S01E03.mkv", "说明.jpg", "花絮.mp4"],
         "tv", 1,
     )
     assert ex.units == {"S01E01", "S01E02", "S01E03"}
     assert ex.has_video is True
-    ex_movie = existing_from_names(["电影.2026.4K.mkv"], "movie", 1)
+    ex_movie = existing_from_paths(["电影.2026.4K.mkv"], "movie", 1)
     assert "MOVIE" in ex_movie.units

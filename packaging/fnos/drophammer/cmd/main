@@ -6,9 +6,9 @@ APP_DIR="${TRIM_APPDEST:-$(cd "$(dirname "$0")/.." && pwd)/target}"
 DATA_DIR="${TRIM_PKGVAR:-$APP_DIR/var}"
 PORT="${TRIM_SERVICE_PORT:-8668}"
 PY="$APP_DIR/runtime/bin/python3"
-LOG_FILE="$DATA_DIR/zhuigeng.log"
-PID_FILE="$DATA_DIR/zhuigeng.pid"
-ERR_FILE="$DATA_DIR/zhuigeng.err"
+LOG_FILE="$DATA_DIR/drophammer.log"
+PID_FILE="$DATA_DIR/drophammer.pid"
+ERR_FILE="$DATA_DIR/drophammer.err"
 TLOG="${TRIM_TEMP_LOGFILE:-/dev/null}"
 
 mkdir -p "$DATA_DIR" 2>/dev/null
@@ -65,10 +65,10 @@ start_app() {
     rm -f "$PID_FILE"
 
     # 注意：环境变量必须在 check_runtime 之前导出——自检也要用 PYTHONPATH 找 site-packages 里的依赖
-    export ZHUIGENG_DATA_DIR="$DATA_DIR"
-    export ZHUIGENG_HOST="0.0.0.0"
-    export ZHUIGENG_PORT="$PORT"
-    export ZHUIGENG_SCHEDULER="1"
+    export DROPHAMMER_DATA_DIR="$DATA_DIR"
+    export DROPHAMMER_HOST="0.0.0.0"
+    export DROPHAMMER_PORT="$PORT"
+    export DROPHAMMER_SCHEDULER="1"
     export PYTHONPATH="$APP_DIR/site-packages"
     export PYTHONUNBUFFERED="1"
     export PYTHONDONTWRITEBYTECODE="1"
@@ -76,7 +76,6 @@ start_app() {
     check_runtime || return 1
 
     log_msg "starting: app_dir=$APP_DIR data_dir=$DATA_DIR port=$PORT user=$(id -un 2>/dev/null)"
-    log_msg "env: $(env | grep '^TRIM_' | grep -vi 'token' | sort | tr '\n' ' ' | cut -c1-500)"
     cd "$APP_DIR" || { fail "应用目录不存在：$APP_DIR"; return 1; }
 
     # 与 fnOS 官方模板一致：nohup 后台启动（不要用 setsid，setsid 在调用方是进程组长时

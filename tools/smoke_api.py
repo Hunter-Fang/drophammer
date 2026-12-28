@@ -1,10 +1,18 @@
-"""本地冒烟：对运行中的服务创建追更并跑一次真实 dry-run，轮询到结束打印摘要。"""
+"""本地冒烟：对运行中的服务创建追更并跑一次真实 dry-run，轮询到结束打印摘要。
+
+用法：python tools/smoke_api.py [base_url]
+"""
+import http.cookiejar
 import json
 import sys
 import time
+import urllib.error
 import urllib.request
 
 BASE = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8668"
+
+_jar = http.cookiejar.CookieJar()
+_opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(_jar))
 
 
 def call(path, body=None, timeout=30):
@@ -13,10 +21,15 @@ def call(path, body=None, timeout=30):
         BASE + path, data=data, headers={"Content-Type": "application/json"},
         method="POST" if body is not None else "GET",
     )
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return json.load(r)
+    try:
+        with _opener.open(req, timeout=timeout) as r:
+            return json.load(r)
+    except urllib.error.HTTPError as e:
+        detail = e.read().decode("utf-8", "replace")
+        raise SystemExit(f"{path} -> HTTP {e.code}: {detail}") from e
 
 
+# 追更 + 预览
 w = call("/api/watches", {
     "title": "新聊斋", "douban_id": "36678425", "year": "2026", "kind": "tv",
     "keywords": "新聊斋", "target_dir": "/影视/剧集/新聊斋 (2026)",
@@ -41,7 +54,8 @@ print("missing:", len(plan.get("missing_units") or []), "| saves:", len(plan.get
 for s in (plan.get("saves") or [])[:4]:
     print("  save:", s["unit_pretty"], s["file_name"][:40], "|", s["quality_text"], "|", s["share_url"])
 for c in (plan.get("candidates") or []):
-    print("  cand:", c["units_covered"], "/", c["units_total"], "|", c["quality_text"], "|", c["skip_reason"][:24], "|", c["title"][:34])
+    print("  cand:", c["units_covered"], "/", c["units_total"], "|", c["quality_text"], "|",
+          c["skip_reason"][:24], "|", c["title"][:34])
 print("search:", detail.get("search", {}).get("keywords"), "raw", detail.get("search", {}).get("raw_count"),
       "filtered", detail.get("search", {}).get("filtered_count"))
 print("notes:", plan.get("notes"))

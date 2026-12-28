@@ -1,6 +1,6 @@
 """夸克网盘客户端：扫码登录 / Cookie 校验、目录、分享目录树、转存。
 
-接口来自对夸克网页版（pan.quark.cn）与竞品开源实现（quark-auto-save）的实测/对照：
+接口来自对夸克网页版（pan.quark.cn）的实测，并对照开源实现 quark-auto-save：
   - 扫码：uop.quark.cn/cas/ajax/getTokenForQrcodeLogin → getServiceTicketByQrcodeToken
           → pan.quark.cn/account/info?st=<ticket>&lw=scan（下发 Cookie）
   - 网盘：drive-pc.quark.cn/1/clouddrive/{file/sort, file, file/info/path_list, share/sharepage/*, task}
@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+import logging
 import random
 import re
 import time
@@ -17,14 +18,15 @@ import httpx
 
 from . import config
 from .episode import is_junk
-from .http import UpstreamError, quark_http
+from .http import RETRY_STATUSES, UpstreamError, quark_http, retry_delay
 from .planner import ShareFile
+
+log = logging.getLogger(config.APP_SLUG)
 
 DRIVE = "https://drive-pc.quark.cn"
 PAN = "https://pan.quark.cn"
 UOP = "https://uop.quark.cn"
 QR_CLIENT_ID = "386"   # 夸克 PC 网页扫码页用的 client_id（2026-12 从官方 bundle 实测；不是 App 的 532）
-QR_BIZ = "S:custom|OPT:SAREA@0|OPT:IMMERSIVE@1|OPT:BACK_BTN_STYLE@0"
 # 与官方扫码页 qrCodeUrl 的拼法一致：uc_param_str 留空 → token → client_id=386 → URL 编码后的 uc_biz_str
 QR_URL_TMPL = (
     "https://su.quark.cn/4_eMHBJ?uc_param_str=&token={token}&client_id=" + QR_CLIENT_ID +
@@ -86,8 +88,13 @@ def qr_start() -> dict:
     POST 表单到 /cas/ajax/getTokenForQrcodeLogin，client_id=386，request_id 为毫秒时间戳。
     """
     rid = str(int(time.time() * 1000))
+    client = quark_http().raw
     try:
-        resp = quark_http().raw.post(
+        client.cookies.clear()      # 上一次登录残留的会话 Cookie 不能带进新的扫码流程
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        resp = client.post(
             f"{UOP}/cas/ajax/getTokenForQrcodeLogin",
             data={"client_id": QR_CLIENT_ID, "v": "1.2", "request_id": rid},
             headers=_uop_headers(),
@@ -120,7 +127,7 @@ def qr_poll(token: str, request_id: str = "") -> dict:
         raise QuarkApiError(f"查询扫码状态失败: {e}") from e
     status = data.get("status")
     msg = str(data.get("message") or "")
-    print(f"[qr_poll] status={status} message={msg}", flush=True)
+    log.debug("扫码轮询 status=%s message=%s", status, msg)
     if status == 2000000:
         d = data.get("data") or {}
         ticket = str(d.get("service_ticket") or (d.get("members") or {}).get("service_ticket") or "")
@@ -311,8 +318,8 @@ class QuarkClient:
                 self._client.cookies.clear()
             except Exception:  # noqa: BLE001
                 pass
-            if resp.status_code in (429, 500, 502, 503, 504) and attempt < 2:
-                time.sleep(2.0 * (attempt + 1))
+            if resp.status_code in RETRY_STATUSES and attempt < 2:
+                time.sleep(retry_delay(resp, 2.0 * (attempt + 1)))
                 continue
             if resp.status_code >= 400:
                 raise UpstreamError(f"HTTP {resp.status_code}", status=resp.status_code, url=url)
@@ -359,8 +366,8 @@ class QuarkClient:
                 "uid": str(info.get("uid") or info.get("id") or ""),
                 "member_type": str(info.get("member_type") or ""),
             }
-        print(f"[account_info] invalid: code={code!r} message={data.get('message')!r} "
-              f"data_keys={list(info.keys()) if isinstance(info, dict) else info!r}", flush=True)
+        log.warning("account_info 校验失败：code=%r message=%r data=%r", code, data.get("message"),
+                    list(info.keys()) if isinstance(info, dict) else info)
         raise QuarkApiError(
             f"登录态无效: {data.get('message') or '未登录'} (code={code})",
             code=code if not ok_code else None,
@@ -434,24 +441,29 @@ class QuarkClient:
             raise QuarkApiError(f"创建目录后仍未找到: {p}")
         return fid
 
-    def list_names_recursive(self, pdir_fid: str, max_depth: int = 2, max_items: int = 2000) -> list[str]:
-        """递归收集目录下的文件名（用于增量对比），限制深度/数量。"""
-        names: list[str] = []
-        queue: list[tuple[str, int]] = [(str(pdir_fid), 0)]
-        while queue and len(names) < max_items:
-            fid, depth = queue.pop(0)
+    def list_paths_recursive(self, pdir_fid: str, max_depth: int = 4,
+                             max_items: int = 5000) -> tuple[list[str], bool]:
+        """递归收集目录下的文件「相对路径」（如 "Season 2/EP05.mkv"），返回 (paths, truncated)。
+
+        增量比对必须靠目录名判断季号（Season 2 / 第二季），所以这里给完整相对路径，
+        而不是只有文件名——否则多季剧会把 S02E05 误判成 S01E05。
+        """
+        paths: list[str] = []
+        queue: list[tuple[str, str, int]] = [(str(pdir_fid), "", 0)]
+        while queue:
+            fid, prefix, depth = queue.pop(0)
             for it in self.list_dir(fid):
                 nm = str(it.get("file_name") or "")
                 if not nm:
                     continue
                 if it.get("dir"):
                     if depth < max_depth and not is_junk(nm):
-                        queue.append((str(it.get("fid")), depth + 1))
-                else:
-                    names.append(nm)
-                if len(names) >= max_items:
-                    break
-        return names
+                        queue.append((str(it.get("fid")), f"{prefix}{nm}/", depth + 1))
+                    continue
+                if len(paths) >= max_items:
+                    return paths, True
+                paths.append(f"{prefix}{nm}")
+        return paths, False
 
     # ---------- 分享目录树
     def share_token(self, pwd_id: str, passcode: str = "") -> dict:
@@ -490,7 +502,7 @@ class QuarkClient:
             while page <= max_pages_per_dir:
                 try:
                     items, total = self.share_detail_page(pwd_id, stoken, fid, page=page)
-                except (QuarkApiError, UpstreamError) as e:
+                except (QuarkApiError, UpstreamError):
                     if fid == "0" and page == 1:
                         raise
                     scan.truncated = True
@@ -608,7 +620,3 @@ class QuarkClient:
                 out[fid] = {"url": url, "size": int(it.get("size") or 0)}
         return out
 
-
-def is_share_alive_from_error(err: QuarkApiError) -> bool:
-    """分享失效类错误。"""
-    return err.code in (41004, 41006, 41008, 41010, 41011, 41013)

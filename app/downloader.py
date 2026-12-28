@@ -1,16 +1,23 @@
-"""夸克网盘 → 飞牛本地 的下载队列与本地目录工具。
+"""夸克网盘 → 本地 NAS 的下载队列与本地目录工具。
 
-思路参考 MIT 开源的 kaixin88/kuaiying（nas/drives/quark_cli.py、nas/downloads.py）：
-  - 下载直链：POST drive-pc.quark.cn/1/clouddrive/file/download {"fids":[...]}
-    （需官方桌面客户端 UA + Referer/Origin + 完整网页会话 Cookie）
-  - 下载：GET download_url 带 Cookie，Range 分片并发 + 断点重试 + 大小校验；
-    服务端不支持 Range 或文件 <8MB 时退回单连接
+下载引擎（全部自动，用户不需要配置任何分片参数）
+- 直链：POST drive-pc.quark.cn/1/clouddrive/file/download {"fids":[...]}
+  （需官方桌面客户端 UA + Referer/Origin + 完整网页会话 Cookie）
+- 分段：按文件大小自动规划 Range，每段目标 300MB、硬上限 350MB
+  （夸克 CDN 对单条 Range 的跨度敏感：跨度超过约 400MB 会把该连接压到 ~100KB/s）。
+  小文件不拆；中大文件尽量凑够 8 段吃满带宽；100GB 级文件会拆成数百段，
+  但同时只开有限条连接（单文件 ≤12、全进程 ≤24），用「分段队列 + 连接池」跑。
+- 续传：分段进度写进 `<文件>.part.json`，取消/失败/进程重启后重试会从断点继续，
+  不会重下几百 GB。
+- 降级：服务端不支持 Range、忽略 Range（回 200）或返回 416 时自动退回单连接。
 
 本地目录安全：只能操作「应用已授权目录」（fnOS 通过环境变量 TRIM_DATA_ACCESSIBLE_PATHS /
 TRIM_DATA_SHARE_PATHS 提供），外加应用自己的数据目录 downloads 作为兜底默认。
 """
 from __future__ import annotations
 
+import json
+import logging
 import os
 import queue
 import re
@@ -18,8 +25,8 @@ import shutil
 import threading
 import time
 from collections import deque
+from dataclasses import dataclass
 from datetime import datetime
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Callable
 
@@ -29,6 +36,12 @@ from . import config, db, quark
 from .episode import is_archive, is_video, parse_media, unit_key
 from .quark import DOWNLOAD_HEADERS, QuarkApiError, QuarkClient, normalize_dir
 
+log = logging.getLogger(config.APP_SLUG)
+
+CHUNK_BYTES = 256 * 1024
+META_VERSION = 1
+META_SAVE_INTERVAL = 5.0
+
 
 class DownloadError(Exception):
     pass
@@ -36,6 +49,10 @@ class DownloadError(Exception):
 
 class DownloadCanceled(Exception):
     pass
+
+
+class _RangeIgnored(Exception):
+    """服务端这次不认 Range（回 200 / 416）：交给上层降级成单连接。"""
 
 
 # ------------------------------------------------------------------ 本地目录
@@ -52,7 +69,7 @@ def _is_under(path: str, root: str) -> bool:
 def _writable(path: str) -> bool:
     if not os.path.isdir(path):
         return False
-    test = os.path.join(path, f".zhuigeng_write_test_{os.getpid()}.tmp")
+    test = os.path.join(path, f".{config.APP_SLUG}_write_test_{os.getpid()}.tmp")
     try:
         with open(test, "wb") as f:
             f.write(b"ok")
@@ -75,7 +92,6 @@ def _label(path: str) -> str:
     if os.path.realpath(path).startswith(data_root):
         return "应用数据目录"
     base = os.path.basename(path.rstrip("/\\")) or path
-    vol = ""
     m = re.match(r"^/vol\d+/\d+/([^/]+)$", path)
     if m:
         return f"共享文件夹 · {m.group(1)}"
@@ -91,8 +107,9 @@ def default_download_dir() -> str:
 def authorized_roots() -> list[str]:
     """应用被授权的本地目录（fnOS 由 TRIM_DATA_ACCESSIBLE_PATHS / TRIM_DATA_SHARE_PATHS 注入）。"""
     raw: list[str] = []
-    for env in ("TRIM_DATA_ACCESSIBLE_PATHS", "TRIM_DATA_SHARE_PATHS", "ZHUIGENG_LOCAL_ROOTS"):
-        for p in (os.environ.get(env) or "").split(os.pathsep):
+    for name in ("TRIM_DATA_ACCESSIBLE_PATHS", "TRIM_DATA_SHARE_PATHS", "DROPHAMMER_LOCAL_ROOTS",
+                 "ZHUIGENG_LOCAL_ROOTS"):
+        for p in (os.environ.get(name) or "").split(os.pathsep):
             p = p.strip()
             if p:
                 raw.append(p)
@@ -117,7 +134,8 @@ def roots_info() -> list[dict]:
         free, total = _disk(r)
         items.append({
             "path": r, "label": _label(r), "writable": _writable(r),
-            "free": free, "total": total, "is_current": os.path.realpath(r) == os.path.realpath(cur) if cur else False,
+            "free": free, "total": total,
+            "is_current": os.path.realpath(r) == os.path.realpath(cur) if cur else False,
         })
     return items
 
@@ -134,20 +152,31 @@ def check_path(path: str) -> dict:
     if not p:
         msg = "请先选择或填写本地下载根目录"
     elif not under:
-        msg = "该目录不在应用已授权目录内：请到 飞牛「应用中心 → 追更 → 应用设置 → 授权目录」添加，授权后重启应用，再回来选择"
+        msg = "该目录不在应用已授权目录内：请到 飞牛「应用中心 → 大锤追更 → 应用设置 → 授权目录」添加，授权后重启应用，再回来选择"
     elif not exists:
         msg = "目录不存在（可在选择器里进入上级目录新建）"
     elif not writable:
-        msg = "目录已存在但应用用户不可写：请确认已在应用设置里把该目录授权给「追更」"
+        msg = "目录已存在但应用用户不可写：请确认已在应用设置里把该目录授权给「大锤追更」"
     return {"path": p, "exists": exists, "writable": writable, "authorized": bool(under),
             "roots": [r for r in under], "free": free, "total": total, "message": msg}
 
 
+def safe_check_path(path: str) -> dict:
+    """对外接口用：授权目录之外的路径不返回任何探测结果（避免被用来探测主机文件系统）。"""
+    p = (path or "").strip().rstrip("/\\") or (path or "").strip()
+    if not p or not any(_is_under(p, r) for r in authorized_roots()):
+        return {"path": p, "exists": False, "writable": False, "authorized": False,
+                "roots": [], "free": 0, "total": 0,
+                "message": "该目录不在应用已授权目录内：请到 飞牛「应用中心 → 大锤追更 → 应用设置 → 授权目录」添加，授权后重启应用"}
+    return check_path(p)
+
+
 def browse_dir(path: str | None) -> dict:
-    """列出某目录下的子目录（要求在该目录位于已授权根目录内）。path 为空时返回根目录列表。"""
+    """列出某目录下的子目录（要求该目录位于已授权根目录内）。path 为空时返回根目录列表。"""
     roots = authorized_roots()
     if not path:
-        return {"path": "", "parent": None, "dirs": [], "roots": roots_info(), "writable": False, "free": 0, "total": 0}
+        return {"path": "", "parent": None, "dirs": [], "roots": roots_info(),
+                "writable": False, "free": 0, "total": 0}
     p = path.rstrip("/\\") or path
     if not any(_is_under(p, r) for r in roots):
         raise DownloadError("该目录不在应用已授权目录内")
@@ -170,7 +199,7 @@ def browse_dir(path: str | None) -> dict:
 
 def make_subdir(parent: str, name: str) -> str:
     name = re.sub(r'[\\/:*?"<>|\r\n]', " ", name or "").strip()
-    if not name:
+    if not name or name in (".", ".."):
         raise DownloadError("目录名不能为空")
     if not any(_is_under(parent, r) for r in authorized_roots()):
         raise DownloadError("该目录不在应用已授权目录内")
@@ -209,7 +238,7 @@ def local_dir_for_watch(watch: dict, settings: dict) -> str | None:
     return os.path.join(root.rstrip("/\\"), *parts) if parts else root
 
 
-# ------------------------------------------------------------------ 下载执行
+# ------------------------------------------------------------------ 限速 / 时段
 
 class _RateGate:
     """总下载限速：多线程共享的匀速放行（按字节消费时间额度）。"""
@@ -241,6 +270,9 @@ class _RateGate:
 
 _rate_gate = _RateGate()
 
+# 全进程并发连接预算：多个文件同时下载时共享，避免把夸克 CDN 打成 429
+_conn_sem = threading.BoundedSemaphore(config.GLOBAL_MAX_CONNS)
+
 
 def _parse_hhmm(value: str) -> int | None:
     try:
@@ -270,46 +302,67 @@ def in_download_window(window: str, now: datetime | None = None) -> bool:
 
 def _non_conflict_path(path: str) -> str:
     """同名但保留两者：在扩展名前加 (1)/(2)…"""
-    import os as _os
-    base, ext = _os.path.splitext(path)
+    base, ext = os.path.splitext(path)
     for i in range(1, 500):
         cand = f"{base} ({i}){ext}"
-        if not _os.path.exists(cand):
+        if not os.path.exists(cand):
             return cand
     return f"{base} ({int(time.time())}){ext}"
 
 
-# 夸克 CDN 对单条 Range 请求的跨度很敏感（2026-12 实测，2.2~2.4GB 文件）：
-#   4 分片 ≈ 540MB/段、5 分片 ≈ 450MB/段 → 每条连接只有 ~100KB/s（整文件约 400KB/s）
-#   6 分片 ≈ 388MB/段 → 恢复正常（~5MB/s/文件）；8 分片可跑满 100M 宽带
-# 所以用户填的分片数只当"下限"，程序自动保证每段不超过 350MB。
-MAX_RANGE_BYTES = 350 * 1024 * 1024
-MAX_SEGMENTS = 32
-# 「自动」分片模式（设置填 0）：每个分片目标 ~300MB（留足余量，实测单段 ~390MB 仍不限速）
-AUTO_SEG_TARGET_BYTES = 300 * 1024 * 1024
-AUTO_MAX_SEGMENTS = 32
-SINGLE_STREAM_MAX_BYTES = 32 * 1024 * 1024
+# ------------------------------------------------------------------ 分段规划（纯函数）
+
+@dataclass
+class Segment:
+    """一个 Range 分段。done 是已落盘字节数，断点续传时从 meta 恢复。"""
+
+    index: int
+    start: int
+    end: int            # 含
+    done: int = 0
+
+    @property
+    def size(self) -> int:
+        return self.end - self.start + 1
+
+    @property
+    def pos(self) -> int:
+        return self.start + self.done
+
+    @property
+    def remaining(self) -> int:
+        return self.size - self.done
+
+    @property
+    def complete(self) -> bool:
+        return self.done >= self.size
 
 
-def effective_segments(total: int, requested: int) -> int:
-    """requested<=0 表示「自动」：按文件大小自己决定分几段；
-    requested>0 则把它当下限，同时仍保证每段 <= MAX_RANGE_BYTES。"""
-    req = int(requested or 0)
-    if total <= 0:
-        return max(1, min(MAX_SEGMENTS, req or 1))
-    if req <= 0:
-        if total <= SINGLE_STREAM_MAX_BYTES:
-            return 1
-        need = (total + AUTO_SEG_TARGET_BYTES - 1) // AUTO_SEG_TARGET_BYTES
-        return max(4, min(AUTO_MAX_SEGMENTS, need))
-    need = (total + MAX_RANGE_BYTES - 1) // MAX_RANGE_BYTES
-    return max(1, min(MAX_SEGMENTS, max(req, need)))
+@dataclass(frozen=True)
+class DownloadPlan:
+    total: int
+    ranged: bool
+    segments: tuple[tuple[int, int], ...] = ()
+    concurrency: int = 1
+
+    @property
+    def segment_count(self) -> int:
+        return len(self.segments)
+
+    @property
+    def segment_size(self) -> int:
+        return (self.segments[0][1] - self.segments[0][0] + 1) if self.segments else 0
+
+    def describe(self) -> str:
+        if not self.ranged or self.segment_count <= 1:
+            return "单连接"
+        return f"{self.segment_count} 段 × 约 {self.segment_size / 1048576:.0f} MB，{self.concurrency} 条并发连接"
 
 
-def _split_ranges(total: int, segments: int) -> list[tuple[int, int]]:
-    n = max(1, min(MAX_SEGMENTS, int(segments or 1)))
+def _split_ranges(total: int, count: int) -> list[tuple[int, int]]:
+    n = max(1, min(count, total)) if total > 0 else 1
     size = total // n
-    out = []
+    out: list[tuple[int, int]] = []
     start = 0
     for i in range(n):
         end = total - 1 if i == n - 1 else start + size - 1
@@ -319,32 +372,134 @@ def _split_ranges(total: int, segments: int) -> list[tuple[int, int]]:
     return out
 
 
-def download_url_to_file(url: str, cookie: str, dest: Path, expected_size: int,
-                         segments: int, cancel: threading.Event,
-                         progress: Callable[[int, int], None],
-                         retries: int = 3, retry_interval: float = 1.2) -> None:
-    """下载一个直链到 dest（先写 .part，完成后改名）。
-    - 支持 Range 且文件 >= 8MB：多分片并发，每片独立重试（断点接续）
-    - 否则单连接重试
-    - 完成后校验大小
+def plan_segments(total: int, ranged: bool = True) -> DownloadPlan:
+    """按文件大小自动规划分段与并发连接数——用户不需要、也无法干预。
+
+    - 不支持 Range / 大小未知 → 单连接
+    - ≤16MB → 单连接（连接开销大于收益）
+    - 其余：每段目标 = min(300MB, max(文件大小/8, 8MB))，段数向上取整；
+      每段必然 ≤350MB 硬上限（夸克 CDN 对大跨度 Range 会限速到 ~100KB/s）
+    - 并发连接数 = min(段数, 单文件连接上限)；段数没有上限，100GB 文件就是几百段排队
     """
-    headers = dict(DOWNLOAD_HEADERS)
-    headers["Cookie"] = cookie
-    timeout = httpx.Timeout(30.0, connect=15.0, read=25.0, write=30.0, pool=30.0)
-    part = dest.with_name(dest.name + ".part")
-    dest.parent.mkdir(parents=True, exist_ok=True)
+    total = int(total or 0)
+    if not ranged or total <= 0:
+        return DownloadPlan(total=total, ranged=False, segments=((0, max(0, total - 1)),) if total > 0 else (),
+                            concurrency=1)
+    if total <= config.SINGLE_STREAM_MAX_BYTES:
+        return DownloadPlan(total=total, ranged=True, segments=((0, total - 1),), concurrency=1)
 
-    def check_cancel() -> None:
-        if cancel.is_set():
-            raise DownloadCanceled()
+    floor = 8 * 1024 * 1024
+    target = min(config.SEGMENT_TARGET_BYTES,
+                 max(total // max(1, config.MIN_PARALLEL_SEGMENTS), floor))
+    target = min(target, config.SEGMENT_MAX_BYTES)
+    count = max(1, -(-total // target))
+    ranges = _split_ranges(total, count)
+    # 保险：任何一段都不得超过硬上限
+    if ranges and max(e - s + 1 for s, e in ranges) > config.SEGMENT_MAX_BYTES:
+        count = -(-total // config.SEGMENT_MAX_BYTES)
+        ranges = _split_ranges(total, count)
+    concurrency = max(1, min(len(ranges), config.PER_FILE_MAX_CONNS))
+    return DownloadPlan(total=total, ranged=True, segments=tuple(ranges), concurrency=concurrency)
 
-    # 1) 探测：总大小 + 是否支持 Range
-    total = int(expected_size or 0)
+
+# ------------------------------------------------------------------ 断点续传元数据
+
+def part_paths(dest: Path) -> tuple[Path, Path]:
+    return dest.with_name(dest.name + ".part"), dest.with_name(dest.name + ".part.json")
+
+
+_meta_lock = threading.Lock()
+
+
+def partial_bytes(dest: Path) -> int:
+    """已下载但未完成的字节数（用于硬盘空间核算与日志）。
+
+    注意：.part 是按总大小预分配的稀疏文件，不能用 st_size 判断进度，要读续传元数据。
+    """
+    part, meta_path = part_paths(dest)
+    if not part.exists() or not meta_path.exists():
+        return 0
+    try:
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        return sum(max(0, int(seg[2])) for seg in (meta.get("segments") or []))
+    except (OSError, ValueError, TypeError, IndexError, AttributeError):
+        return 0
+
+
+def _write_meta(meta_path: Path, total: int, identity: str, validator: str, segs: list[Segment]) -> None:
+    payload = {
+        "v": META_VERSION,
+        "total": total,
+        "identity": identity or "",
+        "validator": validator or "",
+        "segments": [[s.start, s.end, s.done] for s in segs],
+    }
+    tmp = meta_path.with_name(meta_path.name + ".tmp")
+    with _meta_lock:                       # 多个工作线程会同时落盘，必须串行写临时文件
+        try:
+            tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+            os.replace(tmp, meta_path)
+        except OSError as exc:  # 写不动就算了：最坏结果是下次从头下
+            log.debug("写续传元数据失败：%s", exc)
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
+def _load_segments(part: Path, meta_path: Path, plan: DownloadPlan,
+                   identity: str, validator: str) -> tuple[list[Segment], int]:
+    """返回 (分段列表, 已续传字节数)。元数据不可信/不匹配时按全新下载处理。"""
+    segs = [Segment(i, s, e) for i, (s, e) in enumerate(plan.segments)]
+    resumed = 0
+    reusable = False
+    if plan.ranged and plan.total > 0 and part.exists() and meta_path.exists():
+        try:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            reusable = (
+                isinstance(meta, dict)
+                and int(meta.get("v", 0)) == META_VERSION
+                and int(meta.get("total", -1)) == plan.total
+                and (meta.get("identity") or "") == (identity or "")
+                and not (meta.get("validator") and validator and meta["validator"] != validator)
+                and part.stat().st_size == plan.total
+                and isinstance(meta.get("segments"), list)
+                and len(meta["segments"]) == len(segs)
+            )
+            if reusable:
+                for seg, m in zip(segs, meta["segments"]):
+                    s, e, d = int(m[0]), int(m[1]), int(m[2])
+                    if s != seg.start or e != seg.end:
+                        reusable = False
+                        break
+                    seg.done = max(0, min(seg.size, d))
+        except (OSError, ValueError, TypeError, IndexError, KeyError):
+            reusable = False
+    if not reusable:
+        for seg in segs:
+            seg.done = 0
+        if plan.total > 0:
+            with open(part, "wb") as f:
+                f.truncate(plan.total)
+    resumed = sum(s.done for s in segs)
+    if plan.ranged and plan.total > 0:
+        _write_meta(meta_path, plan.total, identity, validator, segs)
+    return segs, resumed
+
+
+# ------------------------------------------------------------------ 单个文件下载
+
+def _probe(url: str, headers: dict, timeout: httpx.Timeout, expected: int,
+           cancel: threading.Event) -> tuple[int, bool, str]:
+    """探测总大小 + 是否支持 Range。返回 (total, ranged, validator)。"""
+    total = int(expected or 0)
     ranged = False
+    validator = ""
     try:
         with httpx.Client(timeout=timeout, follow_redirects=True, headers=headers) as c:
             with c.stream("GET", url, headers={"Range": "bytes=0-0"}) as r:
-                check_cancel()
+                if cancel.is_set():
+                    raise DownloadCanceled()
                 if r.status_code == 206:
                     m = re.search(r"/(\d+)\s*$", r.headers.get("content-range") or "")
                     if m:
@@ -356,149 +511,315 @@ def download_url_to_file(url: str, cookie: str, dest: Path, expected_size: int,
                     if ln and ln.isdigit():
                         total = total or int(ln)
                 else:
-                    raise DownloadError(f"下载地址返回 HTTP {r.status_code}（链接可能已失效或没有下载权限）")
+                    raise DownloadError(
+                        f"下载地址返回 HTTP {r.status_code}（链接可能已失效或没有下载权限）")
+                validator = str(r.headers.get("etag") or r.headers.get("last-modified") or "")
     except httpx.HTTPError as e:
         raise DownloadError(f"连接下载地址失败：{e}") from e
+    return total, ranged, validator
 
-    lock = threading.Lock()
-    done_box = [0]
-    speed_box = [0]
-    samples: deque[tuple[float, int]] = deque()
 
-    def bump(n: int) -> None:
-        """实时速度：最近约 3 秒滑动窗口，而不是全程平均。"""
+class _Progress:
+    """线程安全的进度累计 + 3 秒滑动窗口速度。"""
+
+    def __init__(self, start_done: int, callback: Callable[[int, int], None]) -> None:
+        self._lock = threading.Lock()
+        self._done = int(start_done)
+        self._speed = 0
+        self._samples: deque[tuple[float, int]] = deque()
+        self._callback = callback
+
+    @property
+    def done(self) -> int:
+        return self._done
+
+    def add(self, n: int) -> None:
+        if n <= 0:
+            return
         _rate_gate.consume(n)
-        with lock:
-            done_box[0] += n
-            done = done_box[0]
+        with self._lock:
+            self._done += n
+            done = self._done
             now = time.monotonic()
-            samples.append((now, done))
-            while len(samples) > 2 and now - samples[0][0] > 3.0:
-                samples.popleft()
-            t_old, d_old = samples[0]
-            dt = now - t_old
+            self._samples.append((now, done))
+            while len(self._samples) > 2 and now - self._samples[0][0] > 3.0:
+                self._samples.popleft()
+            t0, d0 = self._samples[0]
+            dt = now - t0
             if dt >= 0.5:
-                speed_box[0] = int((done - d_old) / dt)
-        progress(done, speed_box[0])
+                self._speed = int((done - d0) / dt)
+            speed = self._speed
+        self._callback(done, speed)
 
-    use_multi = ranged and total >= 8 * 1024 * 1024 and int(segments or 1) > 1
-    if use_multi:
-        ranges = _split_ranges(total, effective_segments(total, segments))
-        with open(part, "wb") as f:
-            f.truncate(total)
-        abort = threading.Event()
-        errors: list[Exception] = []
 
-        def worker(seg: tuple[int, int]) -> None:
-            start, end = seg
-            pos = start
+class _ConnPool:
+    """每个工作线程复用一个 httpx.Client：几百个分段也只握手一次。"""
+
+    def __init__(self, headers: dict, timeout: httpx.Timeout) -> None:
+        self._headers = headers
+        self._timeout = timeout
+        self._client: httpx.Client | None = None
+
+    def get(self) -> httpx.Client:
+        if self._client is None:
+            self._client = httpx.Client(timeout=self._timeout, follow_redirects=True,
+                                        headers=self._headers)
+        return self._client
+
+    def reset(self) -> None:
+        client, self._client = self._client, None
+        if client is not None:
             try:
-                for attempt in range(max(1, int(retries) + 1)):
-                    if cancel.is_set() or abort.is_set():
-                        return
-                    try:
-                        with httpx.Client(timeout=timeout, follow_redirects=True, headers=headers) as c:
-                            with c.stream("GET", url, headers={"Range": f"bytes={pos}-{end}"}) as r:
-                                if r.status_code != 206:
-                                    # 服务端这次不认分片了
-                                    raise DownloadError(f"分片请求返回 HTTP {r.status_code}")
-                                with open(part, "r+b") as f:
-                                    f.seek(pos)
-                                    for chunk in r.iter_bytes(256 * 1024):
-                                        if cancel.is_set() or abort.is_set():
-                                            return
-                                        if not chunk:
-                                            continue
-                                        f.write(chunk)
-                                        pos += len(chunk)
-                                        bump(len(chunk))
-                                        if pos > end:
-                                            return
-                        if pos > end:
-                            return
-                        raise DownloadError("连接提前结束")
-                    except DownloadCanceled:
-                        raise
-                    except Exception as exc:  # noqa: BLE001
-                        if cancel.is_set() or abort.is_set():
-                            return
-                        if attempt == max(1, int(retries) + 1) - 1:
-                            raise exc
-                        time.sleep(max(0.2, retry_interval) * (attempt + 1))
-            except DownloadCanceled:
-                return
-            except Exception as exc:  # noqa: BLE001
-                errors.append(exc)
-                abort.set()
+                client.close()
+            except Exception:  # noqa: BLE001
+                pass
 
+    def close(self) -> None:
+        self.reset()
+
+
+def _acquire_conn(cancel: threading.Event, abort: threading.Event) -> None:
+    while True:
+        if cancel.is_set() or abort.is_set():
+            raise DownloadCanceled()
+        if _conn_sem.acquire(timeout=0.5):
+            return
+
+
+def _fetch_segment(pool: _ConnPool, url: str, part: Path, seg: Segment,
+                   cancel: threading.Event, abort: threading.Event, progress: _Progress,
+                   max_attempts: int, retry_interval: float) -> None:
+    """下载一个分段（可断点接续，失败自动重试）。"""
+    attempt = 0
+    while True:
+        if cancel.is_set() or abort.is_set():
+            raise DownloadCanceled()
+        if seg.complete:
+            return
+        _acquire_conn(cancel, abort)
         try:
-            with ThreadPoolExecutor(max_workers=len(ranges)) as ex:
-                futures = [ex.submit(worker, seg) for seg in ranges]
-                for fu in futures:
-                    fu.result()
-            if cancel.is_set():
-                raise DownloadCanceled()
-            if errors:
-                msg = str(errors[0])
-                if "HTTP 200" in msg:
-                    # 个别场景服务端忽略 Range 回 200：退回单连接
-                    use_multi = False
-                else:
-                    raise DownloadError(f"分片下载失败：{msg}")
-        except Exception:
-            part.unlink(missing_ok=True)
+            with pool.get().stream("GET", url, headers={"Range": f"bytes={seg.pos}-{seg.end}"}) as r:
+                if r.status_code in (200, 416):
+                    raise _RangeIgnored()
+                if r.status_code != 206:
+                    raise DownloadError(f"分片请求返回 HTTP {r.status_code}")
+                with open(part, "r+b") as f:
+                    f.seek(seg.pos)
+                    for chunk in r.iter_bytes(CHUNK_BYTES):
+                        if cancel.is_set() or abort.is_set():
+                            raise DownloadCanceled()
+                        if not chunk:
+                            continue
+                        room = seg.end + 1 - seg.pos
+                        if room <= 0:
+                            break
+                        if len(chunk) > room:
+                            chunk = chunk[:room]
+                        f.write(chunk)
+                        seg.done += len(chunk)
+                        progress.add(len(chunk))
+                        if seg.complete:
+                            break
+            if seg.complete:
+                return
+            raise DownloadError("连接提前结束")
+        except (DownloadCanceled, _RangeIgnored):
             raise
-
-    if not use_multi:
-        # 单连接（不支持 Range / 小文件 / 分片降级）
-        ok = False
-        last_err: Exception | None = None
-        for attempt in range(max(1, int(retries) + 1)):
-            check_cancel()
+        except Exception as exc:  # noqa: BLE001
+            pool.reset()                      # 连接可能已经坏掉，重建后再试
+            if cancel.is_set() or abort.is_set():
+                raise DownloadCanceled() from exc
+            attempt += 1
+            if attempt >= max_attempts:
+                raise DownloadError(f"分片 {seg.index + 1} 下载失败：{exc}") from exc
+            delay = min(max(0.2, retry_interval) * attempt, 60.0)
+            log.warning("分片 %d 第 %d 次失败（%s），%.0f 秒后重试", seg.index + 1, attempt, exc, delay)
+            waited = 0.0
+            while waited < delay:
+                if cancel.is_set() or abort.is_set():
+                    raise DownloadCanceled() from exc
+                time.sleep(min(0.5, delay - waited))
+                waited += 0.5
+        finally:
             try:
-                with httpx.Client(timeout=timeout, follow_redirects=True, headers=headers) as c:
-                    with c.stream("GET", url) as r:
-                        if r.status_code != 200:
-                            raise DownloadError(f"下载返回 HTTP {r.status_code}")
-                        if not total:
-                            ln = r.headers.get("content-length")
-                            if ln and ln.isdigit():
-                                total = int(ln)
-                        with lock:
-                            done_box[0] = 0
-                        with open(part, "wb") as f:
-                            for chunk in r.iter_bytes(256 * 1024):
-                                check_cancel()
-                                if not chunk:
-                                    continue
-                                f.write(chunk)
-                                bump(len(chunk))
-                ok = True
+                _conn_sem.release()
+            except ValueError:
+                pass
+
+
+def _download_ranged(url: str, headers: dict, timeout: httpx.Timeout, part: Path, meta_path: Path,
+                     segs: list[Segment], plan: DownloadPlan, cancel: threading.Event,
+                     progress: _Progress, identity: str, validator: str,
+                     max_attempts: int, retry_interval: float) -> None:
+    """分段队列 + 连接池：段数不限，同时最多 plan.concurrency 条连接。"""
+    lock = threading.Lock()
+    pending = deque(s for s in segs if not s.complete)
+    abort = threading.Event()
+    errors: list[Exception] = []
+    range_ignored = threading.Event()
+    last_meta = [time.monotonic()]
+
+    def save_meta(force: bool = False) -> None:
+        with lock:
+            now = time.monotonic()
+            if not force and now - last_meta[0] < META_SAVE_INTERVAL:
+                return
+            last_meta[0] = now
+            snapshot = [Segment(s.index, s.start, s.end, s.done) for s in segs]
+        _write_meta(meta_path, plan.total, identity, validator, snapshot)
+
+    def worker() -> None:
+        pool = _ConnPool(headers, timeout)
+        try:
+            while not abort.is_set() and not cancel.is_set():
+                with lock:
+                    if not pending:
+                        return
+                    seg = pending.popleft()
+                try:
+                    _fetch_segment(pool, url, part, seg, cancel, abort, progress,
+                                   max_attempts, retry_interval)
+                    save_meta()
+                except _RangeIgnored:
+                    range_ignored.set()
+                    abort.set()
+                    return
+                except DownloadCanceled:
+                    return
+                except Exception as exc:  # noqa: BLE001
+                    errors.append(exc)
+                    abort.set()
+                    return
+        finally:
+            pool.close()
+
+    workers = max(1, min(plan.concurrency, len(pending)))
+    threads = [threading.Thread(target=worker, name=f"{config.APP_SLUG}-seg-{i}", daemon=True)
+               for i in range(workers)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    save_meta(force=True)
+
+    if cancel.is_set():
+        raise DownloadCanceled()
+    if range_ignored.is_set():
+        raise _RangeIgnored()
+    if errors:
+        raise DownloadError(str(errors[0]))
+    if any(not s.complete for s in segs):
+        raise DownloadError("部分分段未完成（连接中断），重试会从断点继续")
+
+
+def _download_single(url: str, headers: dict, timeout: httpx.Timeout, part: Path,
+                     cancel: threading.Event, progress: _Progress, total: int,
+                     max_attempts: int, retry_interval: float) -> None:
+    """单连接（不支持 Range / 小文件 / 降级）。"""
+    last_err: Exception | None = None
+    for attempt in range(max(1, max_attempts)):
+        if cancel.is_set():
+            raise DownloadCanceled()
+        try:
+            with httpx.Client(timeout=timeout, follow_redirects=True, headers=headers) as c:
+                with c.stream("GET", url) as r:
+                    if r.status_code != 200:
+                        raise DownloadError(f"下载返回 HTTP {r.status_code}")
+                    if not total:
+                        ln = r.headers.get("content-length")
+                        if ln and ln.isdigit():
+                            total = int(ln)
+                    with open(part, "wb") as f:
+                        for chunk in r.iter_bytes(CHUNK_BYTES):
+                            if cancel.is_set():
+                                raise DownloadCanceled()
+                            if not chunk:
+                                continue
+                            f.write(chunk)
+                            progress.add(len(chunk))
+            return
+        except DownloadCanceled:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            last_err = exc
+            if attempt >= max(1, max_attempts) - 1:
                 break
-            except DownloadCanceled:
-                part.unlink(missing_ok=True)
-                raise
-            except Exception as exc:  # noqa: BLE001
-                last_err = exc
-                if attempt == max(1, int(retries) + 1) - 1:
-                    break
-                time.sleep(max(0.2, retry_interval) * (attempt + 1))
-        if not ok:
-            part.unlink(missing_ok=True)
-            raise DownloadError(f"下载失败：{last_err}")
+            delay = min(max(0.2, retry_interval) * (attempt + 1), 60.0)
+            waited = 0.0
+            while waited < delay:
+                if cancel.is_set():
+                    raise DownloadCanceled() from exc
+                time.sleep(min(0.5, delay - waited))
+                waited += 0.5
+    raise DownloadError(f"下载失败：{last_err}")
+
+
+def download_url_to_file(url: str, cookie: str, dest: Path, expected_size: int,
+                         cancel: threading.Event, progress: Callable[[int, int], None],
+                         retries: int = 3, retry_interval: float = 1.2,
+                         identity: str = "") -> DownloadPlan:
+    """把一个直链下载到 dest（先写 .part，完成后原子改名）。
+
+    分段、并发、续传全部自动；返回实际执行的下载计划（便于日志与界面展示）。
+    """
+    headers = dict(DOWNLOAD_HEADERS)
+    headers["Cookie"] = cookie
+    timeout = httpx.Timeout(30.0, connect=15.0, read=25.0, write=30.0, pool=30.0)
+    part, meta_path = part_paths(dest)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    max_attempts = min(max(0, int(retries or 0)), config.MAX_SEGMENT_RETRIES) + 1
+
+    total, ranged, validator = _probe(url, headers, timeout, expected_size, cancel)
+    plan = plan_segments(total, ranged)
+    prog = _Progress(0, progress)
+
+    ranged_ok = False
+    if plan.ranged and plan.total > 0:
+        segs, resumed = _load_segments(part, meta_path, plan, identity, validator)
+        prog = _Progress(resumed, progress)
+        try:
+            if any(not s.complete for s in segs):
+                _download_ranged(url, headers, timeout, part, meta_path, segs, plan, cancel, prog,
+                                 identity, validator, max_attempts, retry_interval)
+            ranged_ok = True
+        except _RangeIgnored:
+            log.info("服务端忽略了 Range，降级为单连接重新下载")
+            plan = plan_segments(total, False)
+            prog = _Progress(0, progress)     # 单连接从头下，进度也要归零
+        except DownloadCanceled:
+            raise
+        except DownloadError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            raise DownloadError(f"分片下载失败：{exc}") from exc
+
+    if not ranged_ok:
+        try:
+            _download_single(url, headers, timeout, part, cancel, prog, total, max_attempts, retry_interval)
+        except DownloadCanceled:
+            raise
+        except Exception:
+            part.unlink(missing_ok=True)   # 单连接无法续传，残留没有意义
+            meta_path.unlink(missing_ok=True)
+            raise
 
     # 完成后校验大小再改名
     actual = part.stat().st_size if part.exists() else 0
     if total and actual != total:
+        # 内容不可信：删掉半成品，避免下次拿错数据续传
         part.unlink(missing_ok=True)
+        meta_path.unlink(missing_ok=True)
         raise DownloadError(f"大小校验不一致（期望 {total}，实际 {actual}）")
     os.replace(part, dest)
+    meta_path.unlink(missing_ok=True)
+    return plan
 
 
 # ------------------------------------------------------------------ 队列
 
 class Downloader:
     MAX_WORKERS = 4
+    AUTO_CONCURRENCY = 2
 
     def __init__(self) -> None:
         self._q: queue.Queue[int] = queue.Queue()
@@ -508,6 +829,9 @@ class Downloader:
         self._active: set[int] = set()
         self._cond = threading.Condition(self._lock)
         self._started = False
+        self._auto_lock = threading.Lock()      # 自动并发数的缓存锁（不能复用 _lock：_loop 持有它）
+        self._auto_at = 0.0
+        self._auto_n = self.AUTO_CONCURRENCY
 
     @property
     def active_id(self) -> int | None:
@@ -529,7 +853,7 @@ class Downloader:
         for t in db.list_downloads(status="queued", limit=500):
             self._q.put(t["id"])
         for i in range(self.MAX_WORKERS):
-            th = threading.Thread(target=self._loop, name=f"zhuigeng-dl-{i}", daemon=True)
+            th = threading.Thread(target=self._loop, name=f"{config.APP_SLUG}-dl-{i}", daemon=True)
             th.start()
             self._threads.append(th)
 
@@ -560,11 +884,40 @@ class Downloader:
         db.add_log("download", "info", "下载记录已清空", f"删除 {removed} 条记录，保留进行中 {kept} 个")
         return {"removed": removed, "kept": kept}
 
+    def _auto_concurrency(self) -> int:
+        """自动：按队列长度与文件大小决定同时下几个文件。
+
+        - 只有 1 个任务在排队/下载 → 1（把连接预算全给它）
+        - 多个任务且平均体积偏小（<256MB）→ 3（小文件并行更划算）
+        - 其它 → 2（实测 2~3 个文件 × 自动分片即可跑满百兆宽带）
+        结果缓存 5 秒，避免工作线程空转时频繁查库。
+        """
+        now = time.monotonic()
+        with self._auto_lock:
+            if now - self._auto_at < 5.0:
+                return self._auto_n
+        try:
+            rows = db.list_downloads(limit=60)
+            pending = [r for r in rows if r["status"] in ("queued", "downloading")]
+            if len(pending) <= 1:
+                n = 1
+            else:
+                sizes = [int(r.get("size") or 0) for r in pending if int(r.get("size") or 0) > 0]
+                avg = sum(sizes) / len(sizes) if sizes else 0
+                n = 3 if 0 < avg < 256 * 1024 * 1024 else self.AUTO_CONCURRENCY
+        except Exception:  # noqa: BLE001
+            n = self.AUTO_CONCURRENCY
+        with self._auto_lock:
+            self._auto_at, self._auto_n = now, n
+        return n
+
     def _concurrency(self) -> int:
         try:
-            n = int(db.get_settings().get("download_concurrency") or 2)
+            n = int(db.get_settings().get("download_concurrency") or 0)
         except Exception:  # noqa: BLE001
-            n = 2
+            n = 0
+        if n <= 0:                       # 0 = 自动
+            n = self._auto_concurrency()
         return max(1, min(self.MAX_WORKERS, n))
 
     # -------- 对外操作
@@ -649,7 +1002,8 @@ class Downloader:
             unit = unit_key("movie" if watch.get("kind") == "movie" else "tv", mi.season, mi.episode)
             row, created = db.upsert_download(
                 watch_id, unit, name, str(it.get("fid") or ""), size, lp,
-                force=(same_mode == "overwrite"))
+                force=(same_mode == "overwrite"),
+            )
             if created and row:
                 self.enqueue(row["id"])
                 enqueued += 1
@@ -683,8 +1037,7 @@ class Downloader:
             try:
                 self._run(row)
             except Exception:  # noqa: BLE001
-                import traceback
-                traceback.print_exc()
+                log.exception("下载任务异常")
             finally:
                 with self._cond:
                     self._active.discard(dl_id)
@@ -694,8 +1047,10 @@ class Downloader:
         dl_id = row["id"]
         cancel = threading.Event()
         self._cancel[dl_id] = cancel
-        db.update_download(dl_id, status="downloading", downloaded=0, speed=0, error="",
-                           started_at=db.now_iso())
+        dest = Path(row["local_path"])
+        # 重启/重试时把已续传的字节数先写回进度，界面不会闪回 0%
+        db.update_download(dl_id, status="downloading", downloaded=partial_bytes(dest), speed=0,
+                           error="", started_at=db.now_iso())
         t_started = time.monotonic()
         try:
             acct = db.get_account(include_cookie=True)
@@ -704,11 +1059,14 @@ class Downloader:
                 raise DownloadError("尚未绑定夸克网盘")
             settings = db.get_settings()
             fid = row["quark_fid"]
-            dest = Path(row["local_path"])
-            segments = int(settings.get("download_segments") or 6)
-            self.apply_settings(settings)
-            db.add_log("download", "info", f"开始下载：{row['file_name']}",
-                       f"目标 {dest} · 分片 {segments} · 同时下载 {settings.get('download_concurrency') or 2} 个文件")
+            size_hint = int(row.get("size") or 0)
+            resumed = partial_bytes(dest)
+            preview = plan_segments(size_hint, True)
+            db.add_log(
+                "download", "info", f"开始下载：{row['file_name']}",
+                f"目标 {dest} · {preview.describe()}"
+                + (f" · 已续传 {resumed / 1048576:.0f} MB" if resumed else ""),
+            )
 
             def persist(new_cookie: str) -> None:
                 if new_cookie and new_cookie != acct.get("cookie"):
@@ -724,11 +1082,10 @@ class Downloader:
             client = QuarkClient(cookie)
             last_err: Exception | None = None
 
-            state = {"last_write": 0.0, "speed": 0}
+            state = {"last_write": 0.0}
 
             def progress(done: int, speed: int) -> None:
                 now = time.monotonic()
-                state["speed"] = speed
                 if now - state["last_write"] >= 0.5:
                     state["last_write"] = now
                     db.update_download(dl_id, downloaded=int(done), speed=int(speed))
@@ -749,50 +1106,60 @@ class Downloader:
                     raise DownloadError(
                         f"拿不到下载地址：{last_err or '夸克未返回 download_url（请重新扫码 / Cookie 登录）'}")
                 url = info[fid]["url"]
-                size = info[fid].get("size") or int(row.get("size") or 0)
-                # 硬盘预留空间检查
+                size = info[fid].get("size") or size_hint
+                # 硬盘预留空间检查（扣掉已经续传的部分）
                 reserve_gb = float(settings.get("download_reserve_gb") or 0)
                 if reserve_gb > 0:
                     try:
-                        free = shutil.disk_usage(dest.parent if dest.parent.exists() else dest.parent.parent).free
-                        if free - size < reserve_gb * 1024 ** 3:
+                        probe_dir = dest.parent if dest.parent.exists() else dest.parent.parent
+                        free = shutil.disk_usage(probe_dir).free
+                        need = max(0, int(size) - partial_bytes(dest))
+                        if free - need < reserve_gb * 1024 ** 3:
                             raise DownloadError(
-                                f"硬盘预留空间不足：剩余 {free / 1024 ** 3:.1f} GB，需预留 {reserve_gb:.0f} GB + 文件 {size / 1024 ** 3:.2f} GB")
+                                f"硬盘预留空间不足：剩余 {free / 1024 ** 3:.1f} GB，"
+                                f"需预留 {reserve_gb:.0f} GB + 文件 {need / 1024 ** 3:.2f} GB")
                     except OSError:
                         pass
                 persist(client.cookie)          # 取链时可能轮换了 __puus：落库，下载也用这一份
                 dl_cookie = client.cookie
                 try:
-                    download_url_to_file(
-                        url, dl_cookie, dest, size, segments, cancel, progress,
-                        retries=int(settings.get("download_retries") if settings.get("download_retries") is not None else 5),
+                    plan = download_url_to_file(
+                        url, dl_cookie, dest, size, cancel, progress,
+                        retries=int(settings.get("download_retries")
+                                    if settings.get("download_retries") is not None else 5),
                         retry_interval=float(settings.get("download_retry_interval") or 15),
+                        identity=f"{fid}:{size}",
                     )
+                    log.info("下载 #%s 完成：%s（%s）", dl_id, row["file_name"], plan.describe())
                     break
+                except DownloadCanceled:
+                    raise
                 except DownloadError as exc:
                     msg = str(exc)
                     if attempt == 1 and ("HTTP 412" in msg or "HTTP 403" in msg):
-                        print(f"[download] #{dl_id} {msg[:60]} → 续签会话后重试", flush=True)
+                        log.info("下载 #%s %s → 续签会话后重试", dl_id, msg[:60])
                         base = quark.strip_cookie(client.cookie, ("__puus",))
                         renewed = quark.refresh_web_session(base)
                         persist(renewed)
                         client = QuarkClient(client.cookie or renewed or base)
                         continue
                     raise
-            db.update_download(dl_id, status="done", downloaded=dest.stat().st_size, speed=0,
+            final_size = dest.stat().st_size
+            db.update_download(dl_id, status="done", downloaded=final_size, speed=0,
                                finished_at=db.now_iso(), error="")
             dur = max(0.1, time.monotonic() - t_started)
-            avg = dest.stat().st_size / 1048576 / dur
+            avg = final_size / 1048576 / dur
             db.add_log("download", "success", f"下载完成：{row['file_name']}",
-                       f"{dest.stat().st_size / 1048576:.1f} MB · 用时 {int(dur)} 秒 · 平均 {avg:.1f} MB/s · {dest}")
+                       f"{final_size / 1048576:.1f} MB · 用时 {int(dur)} 秒 · 平均 {avg:.1f} MB/s · {dest}")
         except DownloadCanceled:
             db.update_download(dl_id, status="canceled", speed=0, finished_at=db.now_iso(), error="已取消")
-            db.add_log("download", "warn", f"下载已取消：{row['file_name']}", str(dest))
+            db.add_log("download", "warn", f"下载已取消：{row['file_name']}",
+                       f"{dest}（已下载部分保留，重试会从断点继续）")
         except Exception as exc:  # noqa: BLE001
             db.update_download(dl_id, status="failed", speed=0, finished_at=db.now_iso(),
                                error=str(exc)[:500])
             db.add_log("download", "error", f"下载失败：{row['file_name']}", str(exc))
-            print(f"[download] #{dl_id} failed: {exc}", flush=True)
+            log.warning("下载 #%s 失败：%s", dl_id, exc)
         finally:
             self._cancel.pop(dl_id, None)
 

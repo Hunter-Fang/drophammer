@@ -1,14 +1,13 @@
 """API 层冒烟测试（不访问外网，巡检用假实现替代）。"""
-import json
 import time
 
-import pytest
 from fastapi.testclient import TestClient
 
 from app import db
 from app.main import app, watcher
 
 client = TestClient(app)
+
 
 WATCH = {
     "title": "新聊斋", "douban_id": "36678425", "year": "2026", "kind": "tv",
@@ -26,44 +25,34 @@ def test_health_and_status():
 def test_index_page():
     r = client.get("/")
     assert r.status_code == 200
-    assert "追更" in r.text
+    assert "大锤追更" in r.text
 
 
 def test_settings_roundtrip():
     r = client.put("/api/settings", json={"library_root": "/我的追更", "search_pages": 3})
     s = r.json()
     assert s["library_root"] == "/我的追更"
-    assert "category_dirs" not in s and "quark_root" not in s
+    assert "unknown_key" not in s
     assert s["search_pages"] == 3
-    s2 = client.put("/api/settings", json={"unknown_key": 1, "scan_candidates": 4}).json()
-    assert "unknown_key" not in s2 and s2["scan_candidates"] == 4
+    # 分片不再暴露给用户：旧键被丢弃，新写入也被忽略
+    assert "download_segments" not in s
+    s2 = client.put("/api/settings", json={"unknown_key": 1, "download_segments": 8,
+                                           "scan_candidates": 4}).json()
+    assert "unknown_key" not in s2 and "download_segments" not in s2 and s2["scan_candidates"] == 4
 
     s3 = client.put("/api/settings", json={
         "download_same_name": "keep", "download_reserve_gb": 5, "download_rate_limit_mbps": 2.5,
         "download_retries": 0, "download_retry_interval": 30, "download_window": "0:00-7:00",
+        "download_concurrency": 0,
     }).json()
     assert s3["download_same_name"] == "keep" and s3["download_reserve_gb"] == 5
     assert s3["download_rate_limit_mbps"] == 2.5 and s3["download_retries"] == 0
     assert s3["download_retry_interval"] == 30 and s3["download_window"] == "00:00-07:00"
+    assert s3["download_concurrency"] == 0            # 0 = 自动
     assert client.put("/api/settings", json={"download_same_name": "bad"}).status_code == 400
     assert client.put("/api/settings", json={"download_window": "abc"}).status_code == 400
     assert client.put("/api/settings", json={"download_window": "25:00-07:00"}).status_code == 400
 
-
-def test_legacy_category_dirs_migrated():
-    """旧安装（只有 category_dirs / quark_root）→ 推导出唯一 library_root。"""
-    from app import config, db
-    with db.connect() as conn:
-        conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('category_dirs', ?)",
-                     (json.dumps(dict(config.LEGACY_CATEGORY_DIRS)),))
-        conn.execute("DELETE FROM settings WHERE key IN ('library_root','quark_root')")
-    assert db.get_settings()["library_root"] == "/自动追更"
-
-    with db.connect() as conn:
-        conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('category_dirs', ?)",
-                     (json.dumps({"tv": "/我的/剧集", "movie": "/我的/电影", "anime": "/我的/动漫"}),))
-        conn.execute("DELETE FROM settings WHERE key IN ('library_root','quark_root')")
-    assert db.get_settings()["library_root"] == "/我的"
 
 
 def test_downloads_bulk_endpoints():
@@ -85,8 +74,9 @@ def test_logs_and_diagnostics():
     assert client.post("/api/logs/clear").json()["removed"] >= 1
     r = client.get("/api/diagnostics/export")
     assert r.status_code == 200
-    assert "追更 · 诊断包" in r.text
+    assert "大锤追更" in r.text and "诊断包" in r.text
     assert "attachment" in r.headers.get("content-disposition", "")
+    assert "drophammer-diagnostics-" in r.headers.get("content-disposition", "")
 
 
 def test_delete_scope_record():

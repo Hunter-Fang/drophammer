@@ -59,8 +59,8 @@ class FakeQuark:
     def resolve_dir(self, path):
         return "target-fid"
 
-    def list_names_recursive(self, fid, **kw):
-        return list(self.names)
+    def list_paths_recursive(self, fid, **kw):
+        return list(self.names), False
 
     def mkdir(self, path):
         return "new-fid"
@@ -145,7 +145,6 @@ def test_real_run_saves_only_missing(patched):
 
     # 第二次运行：网盘目录已有全部集 → 不再转存
     FakeQuark.names = [f"S01E{n:02d}.mkv" for n in range(1, 29)]
-    before = [len(i.save_calls) for i in FakeQuark.instances]
     run2 = Watcher().run_watch(w["id"], dry_run=False)
     assert run2["status"] == "ok"
     assert "无需补更" in run2["message"]

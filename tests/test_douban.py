@@ -1,5 +1,4 @@
 from app.douban import DoubanError, lookup, normalize_douban_id
-from app.http import HttpClient
 from app import douban as douban_mod
 import pytest
 

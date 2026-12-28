@@ -4,21 +4,24 @@ from __future__ import annotations
 import base64
 import io
 import json
+import logging
 import os
 import platform
 import shutil
 import threading
 import time as _time
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 import qrcode
 import qrcode.image.svg
-from fastapi import Body, FastAPI, HTTPException, Query
-from fastapi.responses import FileResponse, JSONResponse, Response
-from pydantic import BaseModel, Field
+from fastapi import BackgroundTasks, Body, FastAPI, HTTPException, Query, Request, Response
+from fastapi.responses import FileResponse, JSONResponse
+from pydantic import BaseModel
 
-from . import config, db, douban, quark
+from . import backup, config, db, douban, quark
 from .douban import DoubanError
 from .downloader import (
     DownloadError,
@@ -29,11 +32,14 @@ from .downloader import (
     local_dir_for_watch,
     make_subdir,
     roots_info,
+    safe_check_path,
 )
 from .http import UpstreamError
 from .quark import QuarkApiError, QuarkClient, normalize_dir
 from .scheduler import Scheduler
 from .watcher import BusyError, Watcher
+
+log = logging.getLogger(config.APP_SLUG)
 
 watcher = Watcher()
 scheduler = Scheduler(watcher)
@@ -42,6 +48,8 @@ scheduler = Scheduler(watcher)
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     db.init_db()
+    # 全新安装（库是空的）时，自动接回最近一份有效备份 / 老版本留下的库
+    backup.auto_restore_if_empty()
     downloader.start()
     if config.SCHEDULER_ENABLED:
         scheduler.start()
@@ -49,8 +57,41 @@ async def lifespan(app: FastAPI):
     scheduler.stop()
 
 
-app = FastAPI(title="追更 · 夸克网盘自动追更", version=config.APP_VERSION, lifespan=lifespan)
+app = FastAPI(title=f"{config.APP_TITLE} · {config.APP_NAME}", version=config.APP_VERSION,
+              lifespan=lifespan)
 
+
+# ------------------------------------------------------------------ 安全中间件
+
+def _same_origin(origin: str, request: Request) -> bool:
+    try:
+        host = (request.headers.get("host") or "").lower()
+        netloc = (urlparse(origin).netloc or "").lower()
+        if netloc and netloc in config.TRUSTED_ORIGINS:
+            return True          # 反代场景显式信任的来源
+        return bool(host) and netloc == host
+    except Exception:  # noqa: BLE001
+        return False
+
+
+@app.middleware("http")
+async def security_guard(request: Request, call_next):
+    if request.method in ("POST", "PUT", "PATCH", "DELETE"):
+        # 跨站请求防护：带 Origin 的写操作必须同源；Sec-Fetch-Site 明确声明跨站的一律拒绝
+        origin = request.headers.get("origin") or ""
+        if origin and not _same_origin(origin, request):
+            return JSONResponse({"detail": "跨站请求被拒绝"}, status_code=403)
+        if (request.headers.get("sec-fetch-site") or "").lower() == "cross-site":
+            return JSONResponse({"detail": "跨站请求被拒绝"}, status_code=403)
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("Referrer-Policy", "same-origin")
+    # 页面与接口都不许缓存：升级/改版后刷新一定拿到最新文件，不会出现「半新半旧」的界面
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+# ------------------------------------------------------------------ 异常
 
 @app.exception_handler(QuarkApiError)
 async def _quark_err(_request, exc: QuarkApiError):
@@ -74,6 +115,11 @@ async def _busy_err(_request, exc: BusyError):
 
 @app.exception_handler(DownloadError)
 async def _download_err(_request, exc: DownloadError):
+    return JSONResponse(status_code=400, content={"detail": str(exc)})
+
+
+@app.exception_handler(backup.BackupError)
+async def _backup_err(_request, exc: backup.BackupError):
     return JSONResponse(status_code=400, content={"detail": str(exc)})
 
 
@@ -127,6 +173,14 @@ class RunIn(BaseModel):
 
 class DirIn(BaseModel):
     path: str
+
+
+class RestoreIn(BaseModel):
+    path: str = ""
+
+
+class FsPathIn(BaseModel):
+    path: str = ""
 
 
 # ------------------------------------------------------------------ 工具
@@ -183,14 +237,18 @@ def index():
 
 @app.get("/api/health")
 def health():
-    return {"ok": True, "version": config.APP_VERSION}
+    return {"ok": True, "version": config.APP_VERSION, "app": config.APP_NAME}
 
+
+# ------------------------------------------------------------------ 状态
 
 @app.get("/api/status")
 def status():
     watches = db.list_watches()
     return {
         "version": config.APP_VERSION,
+        "app": config.APP_NAME,
+        "title": config.APP_TITLE,
         "account": _public_account(),
         "busy": watcher.is_busy(),
         "active_run_id": watcher.active_run_id,
@@ -199,6 +257,7 @@ def status():
         "enabled_count": sum(1 for w in watches if w["enabled"]),
         "scheduler_enabled": config.SCHEDULER_ENABLED,
         "runtime": _env_info(),
+        "restored": backup.AUTO_RESTORED,
         "window_open": in_download_window(str(db.get_settings().get("download_window") or "")),
     }
 
@@ -221,7 +280,7 @@ def quark_qr_poll(token: str = Query(...), request_id: str = Query(...)):
     try:
         ex = quark.qr_exchange(res["ticket"])
     except Exception as e:  # noqa: BLE001
-        print(f"[qr_exchange] failed: {e}", flush=True)
+        log.warning("扫码换登录态失败：%s", e)
         return {"state": "failed", "message": f"扫码已确认，但换取登录态失败：{e}"}
     # 认证 Cookie（__pus）已经到手：账号信息只用于显示昵称，校验失败不阻断绑定
     nickname, uid = ex.get("nickname", ""), ex.get("uid", "")
@@ -230,7 +289,7 @@ def quark_qr_poll(token: str = Query(...), request_id: str = Query(...)):
         nickname = info.get("nickname") or nickname
         uid = info.get("uid") or uid
     except Exception as e:  # noqa: BLE001
-        print(f"[qr_exchange] account_info check failed (binding anyway): {e}", flush=True)
+        log.warning("绑定后校验账号信息失败（不阻断绑定）：%s", e)
     db.save_account(ex["cookie"], nickname, uid)
     db.add_log("account", "success", "已扫码绑定夸克网盘", f"账号：{nickname or '未知'}")
     return {"state": "ok", "message": "绑定成功", "account": _public_account()}
@@ -407,7 +466,8 @@ def watch_delete(watch_id: int, scope: str = "record"):
     db.delete_watch(watch_id)
     with db.connect() as conn:
         conn.execute("DELETE FROM downloads WHERE watch_id = ?", (watch_id,))
-    db.add_log("system", "info", f"追更已删除：{w['title']}", f"范围={scope}" + ("；" + "；".join(notes) if notes else ""))
+    db.add_log("system", "info", f"追更已删除：{w['title']}",
+               f"范围={scope}" + ("；" + "；".join(notes) if notes else ""))
     return {"ok": True, "scope": scope, "notes": notes}
 
 
@@ -478,10 +538,8 @@ def settings_put(patch: dict[str, Any] = Body(...)):
         elif k in ("search_pages", "scan_candidates", "default_interval_minutes",
                    "default_max_candidates", "default_max_saves", "download_retries"):
             clean[k] = int(v)
-        elif k == "download_segments":
-            clean[k] = max(0, min(16, int(v if v not in (None, "") else 0)))
         elif k == "download_concurrency":
-            clean[k] = max(1, min(4, int(v or 2)))
+            clean[k] = max(0, min(4, int(v or 0)))      # 0 = 自动
         elif k == "download_reserve_gb":
             clean[k] = max(0, min(100000, int(float(v or 0))))
         elif k == "download_retry_interval":
@@ -535,18 +593,13 @@ def fs_dirs(path: str = ""):
     return browse_dir(path or None)
 
 
-class FsPathIn(BaseModel):
-    path: str = ""
-
-
 @app.post("/api/fs/check")
 def fs_check(body: FsPathIn):
-    return check_path(body.path)
+    return safe_check_path(body.path)
 
 
 @app.post("/api/fs/mkdir")
 def fs_mkdir(body: DirIn):
-    import os
     target_path = os.path.normpath((body.path or "").strip())
     parent, name = os.path.dirname(target_path), os.path.basename(target_path)
     target = make_subdir(parent, name)
@@ -560,7 +613,8 @@ def _decorate_download(t: dict, watch_titles: dict[int, str]) -> dict:
     t["watch_title"] = watch_titles.get(int(t.get("watch_id") or 0), "")
     size = int(t.get("size") or 0)
     done = int(t.get("downloaded") or 0)
-    t["percent"] = round(min(100.0, done * 100.0 / size), 1) if size > 0 and t["status"] != "done" else (100.0 if t["status"] == "done" else 0.0)
+    t["percent"] = (round(min(100.0, done * 100.0 / size), 1) if size > 0 and t["status"] != "done"
+                    else (100.0 if t["status"] == "done" else 0.0))
     return t
 
 
@@ -614,8 +668,46 @@ def watch_download(watch_id: int):
     """手动把某追更的夸克目录里「本地还没有」的文件加入下载队列。"""
     if not db.get_watch(watch_id):
         raise HTTPException(404, "追更不存在")
-    res = downloader.sync_watch(watch_id)
-    return res
+    return downloader.sync_watch(watch_id)
+
+
+# ------------------------------------------------------------------ 数据备份与恢复
+
+@app.get("/api/backup/status")
+def backup_status():
+    return backup.status()
+
+
+@app.post("/api/backup/run")
+def backup_run():
+    return backup.run_backup()
+
+
+@app.post("/api/backup/restore")
+def backup_restore(body: RestoreIn):
+    path = (body.path or "").strip()
+    if not path:
+        raise HTTPException(400, "请填写备份文件路径（快照文件或旧的 data.db）")
+    if watcher.is_busy():
+        raise HTTPException(409, "有巡检正在运行，等它跑完再恢复")
+    if downloader.active_ids:
+        raise HTTPException(409, "有下载正在进行，先取消或等它完成再恢复")
+    info = backup.restore(path)
+    return {"ok": True, **info}
+
+
+@app.get("/api/backup/export")
+def backup_export(background: BackgroundTasks):
+    path = backup.export_snapshot()
+    background.add_task(_unlink_quietly, path)
+    return FileResponse(path, filename=path.name, media_type="application/octet-stream")
+
+
+def _unlink_quietly(path) -> None:
+    try:
+        Path(str(path)).unlink(missing_ok=True)
+    except OSError:
+        pass
 
 
 # ------------------------------------------------------------------ 日志与诊断
@@ -679,7 +771,7 @@ def diagnostics_export():
     dls = db.list_downloads(limit=100)
     watches = db.list_watches()
     lines = [
-        "追更 · 诊断包",
+        f"{config.APP_TITLE} · {config.APP_NAME} 诊断包",
         f"导出时间：{db.now_iso()}",
         "",
         "== 环境 ==",
@@ -691,14 +783,17 @@ def diagnostics_export():
         f"== 追更（{len(watches)}）==",
     ]
     for w in watches:
-        lines.append(f"- #{w['id']} {w['title']} | 目录 {w['target_dir']} | 已存 {len(db.list_saved_items(w['id']))} | 状态 {w['last_status']} | {w['last_message']}")
+        lines.append(
+            f"- #{w['id']} {w['title']} | 目录 {w['target_dir']} | 已存 {len(db.list_saved_items(w['id']))}"
+            f" | 状态 {w['last_status']} | {w['last_message']}")
     lines += ["", f"== 下载记录（最近 {len(dls)}）=="]
     for d in dls:
-        lines.append(f"- #{d['id']} [{d['status']}] {d['file_name']} | {d['downloaded']}/{d['size']} | {d['local_path']} | {d['error']}")
+        lines.append(f"- #{d['id']} [{d['status']}] {d['file_name']} | {d['downloaded']}/{d['size']}"
+                     f" | {d['local_path']} | {d['error']}")
     lines += ["", f"== 日志（最近 {len(logs)} 条）=="]
     for lg in logs:
         detail = (" | " + lg["detail"]) if lg.get("detail") else ""
         lines.append(f"{lg['ts']} [{lg['category']}/{lg['level']}] {lg['title']}{detail}")
-    fname = "zhuigeng-diagnostics-" + _time.strftime("%Y%m%d-%H%M%S") + ".txt"
+    fname = f"{config.APP_SLUG}-diagnostics-" + _time.strftime("%Y%m%d-%H%M%S") + ".txt"
     return Response(content="\n".join(lines), media_type="text/plain; charset=utf-8",
                     headers={"Content-Disposition": f'attachment; filename="{fname}"'})

@@ -19,6 +19,22 @@ class UpstreamError(Exception):
         self.url = url
 
 
+RETRY_STATUSES = (408, 429, 500, 502, 503, 504)
+MAX_BACKOFF = 30.0
+
+
+def retry_delay(resp: httpx.Response | None, fallback: float) -> float:
+    """尊重服务端的 Retry-After（秒），没有就用自己的退避值；上限 30 秒。"""
+    if resp is not None:
+        raw = resp.headers.get("retry-after")
+        if raw:
+            try:
+                return max(0.0, min(MAX_BACKOFF, float(raw.strip())))
+            except ValueError:
+                pass
+    return max(0.0, min(MAX_BACKOFF, fallback))
+
+
 class RateLimiter:
     """串行放行 + 最小间隔，避免对第三方站点造成压力。"""
 
@@ -65,11 +81,11 @@ class HttpClient:
             except httpx.HTTPError as e:
                 last_err = e
                 if i < attempts - 1:
-                    time.sleep(1.5 * (i + 1))
+                    time.sleep(min(MAX_BACKOFF, 1.5 * (i + 1)))
                     continue
                 raise UpstreamError(f"网络请求失败: {e}", url=url) from e
-            if resp.status_code in (429, 500, 502, 503, 504) and i < attempts - 1:
-                time.sleep(2.0 * (i + 1))
+            if resp.status_code in RETRY_STATUSES and i < attempts - 1:
+                time.sleep(retry_delay(resp, 2.0 * (i + 1)))
                 continue
             if resp.status_code >= 400:
                 raise UpstreamError(f"HTTP {resp.status_code}", status=resp.status_code, url=url)

@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import threading
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any
 
 from . import config
@@ -129,7 +131,7 @@ def init_db() -> None:
     with connect() as conn:
         conn.executescript(SCHEMA)
         conn.execute("INSERT OR IGNORE INTO account (id) VALUES (1)")
-        # 兼容：旧库缺列时补列
+        # 早期版本的库可能缺这几列，补齐
         cols = {r["name"] for r in conn.execute("PRAGMA table_info(watches)")}
         for col, ddl in {
             "target_fid": "TEXT NOT NULL DEFAULT ''",
@@ -138,6 +140,21 @@ def init_db() -> None:
         }.items():
             if col not in cols:
                 conn.execute(f"ALTER TABLE watches ADD COLUMN {col} {ddl}")
+    _harden_permissions()
+
+
+def _harden_permissions() -> None:
+    """数据目录 700、数据库 600：夸克 Cookie 只应被应用用户读到。"""
+    try:
+        os.chmod(config.DATA_DIR, 0o700)
+    except OSError:
+        pass
+    for p in (config.DB_PATH, Path(str(config.DB_PATH) + "-wal"), Path(str(config.DB_PATH) + "-shm")):
+        try:
+            if p.exists():
+                os.chmod(p, 0o600)
+        except OSError:
+            pass
 
 
 # ---------------------------------------------------------------- settings
@@ -145,34 +162,20 @@ def init_db() -> None:
 def get_settings() -> dict:
     with connect() as conn:
         rows = conn.execute("SELECT key, value FROM settings").fetchall()
-    stored = {r["key"]: json.loads(r["value"]) for r in rows}
+    stored: dict[str, Any] = {}
+    for r in rows:
+        try:
+            stored[r["key"]] = json.loads(r["value"])
+        except ValueError:
+            continue
     merged = json.loads(json.dumps(config.DEFAULT_SETTINGS))
-    stored_cats = stored.get("category_dirs")
     for k, v in stored.items():
         if isinstance(merged.get(k), dict) and isinstance(v, dict):
             merged[k].update(v)
         else:
             merged[k] = v
-    # 迁移（0.3.0 起不再按 剧集/电影/动漫 分类，只有一个 library_root）：
-    # 旧版 category_dirs / quark_root → 推导出唯一根目录
-    if "library_root" not in stored:
-        root = ""
-        cats = stored_cats if isinstance(stored_cats, dict) else None
-        if cats:
-            tv = str(cats.get("tv") or "").strip().rstrip("/")
-            if tv:
-                root = tv.rsplit("/", 1)[0] or "/"
-            elif stored_cats == config.LEGACY_CATEGORY_DIRS:
-                root = "/自动追更"
-        elif isinstance(stored.get("quark_root"), str) and stored.get("quark_root").strip():
-            root = stored["quark_root"].strip().rstrip("/")
-        if root in ("/影视", "/影视/剧集"):
-            root = "/自动追更"          # 从没改过设置的旧安装：直接换成新的「自动追更」
-        if root:
-            merged["library_root"] = root
-    merged.pop("category_dirs", None)
-    merged.pop("quark_root", None)
-    return merged
+    # 只认当前版本认识的键：库里多出来的键一律忽略
+    return {k: v for k, v in merged.items() if k in config.DEFAULT_SETTINGS}
 
 
 def update_settings(patch: dict) -> dict:
@@ -576,11 +579,6 @@ def delete_downloads_by_status(statuses: tuple[str, ...]) -> int:
         return cur.rowcount
 
 
-def delete_all_downloads() -> int:
-    with connect() as conn:
-        cur = conn.execute("DELETE FROM downloads")
-        return cur.rowcount
-
 
 # ---------------------------------------------------------------- logs（应用内日志，供「日志与诊断」）
 
@@ -637,3 +635,4 @@ def clear_logs() -> int:
     with connect() as conn:
         cur = conn.execute("DELETE FROM logs")
         return cur.rowcount
+

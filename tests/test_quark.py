@@ -154,6 +154,34 @@ def test_share_tree_max_files_truncates():
     assert len(scan.files) == 3
     assert scan.truncated is True
 
+def test_list_paths_recursive_keeps_directories():
+    """增量比对要靠目录名判断季号，所以必须返回带目录前缀的相对路径。"""
+    pages = {
+        ("0", 1): {"code": 0, "status": 200, "metadata": {"_total": 2}, "data": {"list": [
+            {"fid": "d1", "file_name": "Season 2", "dir": True},
+            {"fid": "f0", "file_name": "说明.txt", "dir": False},
+        ]}},
+        ("d1", 1): {"code": 0, "status": 200, "metadata": {"_total": 1}, "data": {"list": [
+            {"fid": "f1", "file_name": "EP05.mkv", "dir": False},
+        ]}},
+    }
+    c = QuarkClient("")
+    _stub(c, StubHttp(pages))
+    paths, truncated = c.list_paths_recursive("0")
+    assert paths == ["说明.txt", "Season 2/EP05.mkv"]
+    assert truncated is False
+
+
+def test_list_paths_recursive_reports_truncation():
+    many = {"code": 0, "status": 200, "metadata": {"_total": 5}, "data": {"list": [
+        {"fid": f"f{i}", "file_name": f"{i:02d}.mkv", "dir": False} for i in range(1, 6)
+    ]}}
+    c = QuarkClient("")
+    _stub(c, StubHttp({("0", 1): many}))
+    paths, truncated = c.list_paths_recursive("0", max_items=2)
+    assert len(paths) == 2 and truncated is True
+
+
 def test_cookie_helpers():
     from app.quark import _merge_cookie, strip_cookie
     assert strip_cookie("a=1; __puus=old; b=2", ("__puus",)) == "a=1; b=2"

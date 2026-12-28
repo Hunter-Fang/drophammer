@@ -19,7 +19,7 @@ from .planner import (
     Candidate,
     Existing,
     build_plan,
-    existing_from_names,
+    existing_from_paths,
 )
 from .quark import QuarkApiError, QuarkClient, parse_share_url
 from .sources import get_source
@@ -266,10 +266,14 @@ class Watcher:
             try:
                 fid = quark.resolve_dir(target_dir) or ""
                 if fid:
-                    names = quark.list_names_recursive(fid)
-                    existing = existing_from_names(names, plan_kind, int(watch["season"] or 1))
+                    paths, truncated = quark.list_paths_recursive(fid)
+                    existing = existing_from_paths(paths, plan_kind, int(watch["season"] or 1))
                     existing_source = "quark"
                     detail["target_fid"] = fid
+                    detail["existing_files"] = len(paths)
+                    if truncated:
+                        detail["existing_truncated"] = True
+                        errors.append("目标目录文件过多，只读取了前 5000 个文件，增量判断可能不完整")
                 else:
                     existing_source = "empty_dir"
             except QuarkApiError as e:
@@ -364,7 +368,7 @@ class Watcher:
                             task_id = quark.save_share(pwd_id, cand.stoken, fids, tokens, to_fid, "0")
                         else:
                             raise
-                    task = quark.query_task(task_id)
+                    quark.query_task(task_id)
                     for e in chunk:
                         db.upsert_saved_item(
                             watch["id"], e.unit, e.season, e.episode, e.file.name,
@@ -389,7 +393,7 @@ class Watcher:
         # 转存成功且开启了「自动下载到本地」：把新集加入本地下载队列
         if saved_count and settings.get("download_auto") and (settings.get("download_root") or "").strip():
             try:
-                from .downloader import DownloadError, downloader
+                from .downloader import downloader
                 sync = downloader.sync_watch(watch["id"])
                 detail["download"] = sync
                 if sync.get("enqueued"):

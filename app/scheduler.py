@@ -19,7 +19,7 @@ class Scheduler:
         if self._thread and self._thread.is_alive():
             return
         self._stop.clear()
-        self._thread = threading.Thread(target=self._loop, name="zhuigeng-scheduler", daemon=True)
+        self._thread = threading.Thread(target=self._loop, name="drophammer-scheduler", daemon=True)
         self._thread.start()
 
     def stop(self) -> None:

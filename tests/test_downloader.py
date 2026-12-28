@@ -1,5 +1,6 @@
-"""下载模块测试：路径映射、授权目录校验、任务表去重、Range 分片下载。"""
+"""下载模块测试：路径映射、授权目录校验、任务表去重、自动分段规划、Range 分片与断点续传。"""
 import http.server
+import json
 import os
 import threading
 from pathlib import Path
@@ -9,12 +10,17 @@ import pytest
 from app import config, db
 from app import downloader as dl
 from app.downloader import (
+    DownloadCanceled,
     DownloadError,
+    Segment,
     check_path,
     download_url_to_file,
     local_dir_for_watch,
+    plan_segments,
     safe_file_name,
 )
+
+MB = 1024 * 1024
 
 
 # ------------------------------------------------------------------ 路径映射
@@ -51,7 +57,7 @@ def test_authorized_roots_and_check(tmp_path, monkeypatch):
     root = tmp_path / "vol2"
     sub = root / "video" / "自动追更"
     sub.mkdir(parents=True)
-    monkeypatch.setenv("ZHUIGENG_LOCAL_ROOTS", str(root))
+    monkeypatch.setenv("DROPHAMMER_LOCAL_ROOTS", str(root))
     monkeypatch.delenv("TRIM_DATA_ACCESSIBLE_PATHS", raising=False)
     monkeypatch.delenv("TRIM_DATA_SHARE_PATHS", raising=False)
 
@@ -67,6 +73,10 @@ def test_authorized_roots_and_check(tmp_path, monkeypatch):
     bad = check_path(str(outside))
     assert bad["authorized"] is False and "授权" in bad["message"]
 
+    # 对外接口用的安全版本：授权目录外不泄露任何探测结果
+    redacted = dl.safe_check_path(str(outside))
+    assert redacted["authorized"] is False and redacted["exists"] is False and redacted["free"] == 0
+
     # 浏览：根内目录可列子目录，根外拒绝
     b = dl.browse_dir(str(root / "video"))
     assert b["path"] == str(root / "video") and b["writable"]
@@ -76,6 +86,8 @@ def test_authorized_roots_and_check(tmp_path, monkeypatch):
 
     made = dl.make_subdir(str(sub), "新文件夹")
     assert os.path.isdir(made)
+    with pytest.raises(DownloadError):
+        dl.make_subdir(str(sub), "..")
 
 
 # ------------------------------------------------------------------ 任务去重
@@ -99,33 +111,90 @@ def test_upsert_download_lifecycle():
     assert db.download_stats(1)["done"] == 0
 
 
+# ------------------------------------------------------------------ 自动分段规划
+
+def test_plan_small_and_unknown_files():
+    assert plan_segments(0).ranged is False
+    assert plan_segments(5 * MB).segment_count == 1
+    assert plan_segments(15 * MB).segment_count == 1          # 小文件不拆
+    assert plan_segments(500 * MB, ranged=False).ranged is False
+
+
+def test_plan_medium_files_get_parallel_segments():
+    """中大文件尽量凑够多段吃满带宽，且每段都远小于 350MB 硬上限。"""
+    for total in (64 * MB, 300 * MB, 1200 * MB, 2326 * MB):
+        plan = plan_segments(total)
+        assert plan.ranged is True
+        assert plan.segment_count >= 3
+        assert max(e - s + 1 for s, e in plan.segments) <= config.SEGMENT_MAX_BYTES
+        assert plan.segments[0][0] == 0 and plan.segments[-1][1] == total - 1
+        for a, b in zip(plan.segments, plan.segments[1:]):
+            assert b[0] == a[1] + 1                       # 连续不重叠
+        assert plan.concurrency == min(plan.segment_count, config.PER_FILE_MAX_CONNS)
+
+
+def test_plan_huge_files_never_exceed_range_limit():
+    """100~200GB 的电影：段数不限、并发有上限，任何一段都不超过 350MB（否则会被 CDN 限速）。"""
+    for gb in (20, 100, 200):
+        total = gb * 1024 * MB
+        plan = plan_segments(total)
+        assert plan.segment_count >= gb * 3
+        assert max(e - s + 1 for s, e in plan.segments) <= config.SEGMENT_MAX_BYTES
+        assert plan.concurrency == config.PER_FILE_MAX_CONNS
+        assert plan.segments[0][0] == 0 and plan.segments[-1][1] == total - 1
+        assert sum(e - s + 1 for s, e in plan.segments) == total
+
+
+def test_plan_describe_mentions_segments():
+    text = plan_segments(2326 * MB).describe()
+    assert "段" in text and "并发" in text
+    assert plan_segments(2 * MB).describe() == "单连接"
+
+
 # ------------------------------------------------------------------ 下载（本地 HTTP 服务）
 
 class _RangeServer:
-    def __init__(self, data: bytes, support_range: bool = True):
+    """mode: range（正常）/ no_range（完全不支持）/ ignore_range（只有探测请求认 Range）。"""
+
+    def __init__(self, data: bytes, mode: str = "range"):
         self.data = data
-        self.support_range = support_range
+        self.mode = mode
+        self.ranges: list[str] = []
+        self.peak = 0                    # 同时在处理的请求数峰值
+        self._active = 0
+        self._lock = threading.Lock()
         outer = self
 
         class H(http.server.BaseHTTPRequestHandler):
             def do_GET(self):  # noqa: N802
-                rng = self.headers.get("Range")
+                rng = self.headers.get("Range") or ""
+                if rng:
+                    outer.ranges.append(rng)
                 total = len(outer.data)
-                if outer.support_range and rng and rng.startswith("bytes="):
-                    s, _, e = rng[6:].partition("-")
-                    start = int(s) if s else 0
-                    end = min(int(e) if e else total - 1, total - 1)
-                    body = outer.data[start:end + 1]
-                    self.send_response(206)
-                    self.send_header("Content-Range", f"bytes {start}-{end}/{total}")
-                    self.send_header("Content-Length", str(len(body)))
-                    self.end_headers()
-                    self.wfile.write(body)
-                else:
+                with outer._lock:
+                    outer._active += 1
+                    outer.peak = max(outer.peak, outer._active)
+                try:
+                    probe = rng == "bytes=0-0"
+                    if outer.mode == "range" or (outer.mode == "ignore_range" and probe):
+                        if rng.startswith("bytes="):
+                            s, _, e = rng[6:].partition("-")
+                            start = int(s) if s else 0
+                            end = min(int(e) if e else total - 1, total - 1)
+                            body = outer.data[start:end + 1]
+                            self.send_response(206)
+                            self.send_header("Content-Range", f"bytes {start}-{end}/{total}")
+                            self.send_header("Content-Length", str(len(body)))
+                            self.end_headers()
+                            self.wfile.write(body)
+                            return
                     self.send_response(200)
                     self.send_header("Content-Length", str(total))
                     self.end_headers()
                     self.wfile.write(outer.data)
+                finally:
+                    with outer._lock:
+                        outer._active -= 1
 
             def log_message(self, *a):  # noqa: D401
                 pass
@@ -147,42 +216,153 @@ class _RangeServer:
         self.httpd.server_close()
 
 
+def _prepare_partial(dest: Path, data: bytes, done_segments: int, identity: str) -> list[Segment]:
+    """按真实计划预置「已下载若干段」的现场（.part 预分配 + .part.json）。"""
+    plan = plan_segments(len(data))
+    part, meta = dl.part_paths(dest)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    segs = [Segment(i, s, e) for i, (s, e) in enumerate(plan.segments)]
+    with open(part, "wb") as f:
+        f.truncate(len(data))
+        for seg in segs[:done_segments]:
+            f.seek(seg.start)
+            f.write(data[seg.start:seg.end + 1])
+            seg.done = seg.size
+    dl._write_meta(meta, len(data), identity, "", segs)
+    return segs
+
+
 def test_range_multipart_download(tmp_path):
-    data = os.urandom(9 * 1024 * 1024 + 123)  # >8MB 才会走多分片
+    data = os.urandom(64 * MB)
     dest = tmp_path / "sub" / "big file.mkv"
     progress = []
     canceled = threading.Event()
     with _RangeServer(data) as srv:
-        download_url_to_file(srv.url, "cookie=1", dest, len(data), 4, canceled,
-                             lambda d, sp: progress.append((d, sp)))
+        plan = download_url_to_file(srv.url, "cookie=1", dest, len(data), canceled,
+                                    lambda d, sp: progress.append((d, sp)))
     assert dest.read_bytes() == data
+    assert plan.segment_count >= 3
     assert progress and progress[-1][0] == len(data)
-    assert not dest.with_name(dest.name + ".part").exists()
+    part, meta = dl.part_paths(dest)
+    assert not part.exists() and not meta.exists()
+
+
+def test_more_segments_than_connections(tmp_path, monkeypatch):
+    """段数远多于并发上限（大文件场景）：排队执行、连接数不超上限、文件完整。"""
+    monkeypatch.setattr(config, "SEGMENT_TARGET_BYTES", 8 * MB)   # 120MB → 15 段 > 12 连接
+    data = os.urandom(120 * MB)
+    dest = tmp_path / "many.mkv"
+    plan = plan_segments(len(data))
+    assert plan.segment_count > plan.concurrency
+    with _RangeServer(data) as srv:
+        used = download_url_to_file(srv.url, "cookie=1", dest, len(data), threading.Event(),
+                                    lambda d, sp: None)
+        peak = srv.peak
+    assert dest.read_bytes() == data
+    assert used.segment_count == plan.segment_count
+    assert peak <= plan.concurrency, f"并发连接 {peak} 超过上限 {plan.concurrency}"
 
 
 def test_single_stream_fallback_when_no_range(tmp_path):
-    data = os.urandom(1024 * 1024)
+    data = os.urandom(4 * MB)
     dest = tmp_path / "small.mkv"
-    with _RangeServer(data, support_range=False) as srv:
-        download_url_to_file(srv.url, "cookie=1", dest, len(data), 4, threading.Event(), lambda d, sp: None)
+    with _RangeServer(data, mode="no_range") as srv:
+        plan = download_url_to_file(srv.url, "cookie=1", dest, len(data), threading.Event(),
+                                    lambda d, sp: None)
     assert dest.read_bytes() == data
+    assert plan.ranged is False
+
+
+def test_range_ignored_midway_falls_back(tmp_path):
+    """探测时支持 Range、真正分段时服务端回 200：必须降级成单连接把文件下完。"""
+    data = os.urandom(64 * MB)
+    dest = tmp_path / "fallback.mkv"
+    with _RangeServer(data, mode="ignore_range") as srv:
+        plan = download_url_to_file(srv.url, "cookie=1", dest, len(data), threading.Event(),
+                                    lambda d, sp: None)
+    assert dest.read_bytes() == data
+    assert plan.ranged is False
+
+
+def test_resume_skips_finished_segments(tmp_path):
+    data = os.urandom(64 * MB)
+    dest = tmp_path / "resume.mkv"
+    identity = "fid-1:%d" % len(data)
+    segs = _prepare_partial(dest, data, 3, identity)
+    done_starts = {s.start for s in segs[:3]}
+    with _RangeServer(data) as srv:
+        download_url_to_file(srv.url, "cookie=1", dest, len(data), threading.Event(),
+                             lambda d, sp: None, identity=identity)
+        requested = set()
+        for rng in srv.ranges:
+            if rng == "bytes=0-0":          # 探测请求，不算分段
+                continue
+            requested.add(int(rng[6:].split("-", 1)[0]))
+    assert dest.read_bytes() == data
+    assert not (done_starts & requested), "已完成的分段不应该被重新请求"
+
+
+def test_resume_discards_mismatched_meta(tmp_path):
+    data = os.urandom(64 * MB)
+    dest = tmp_path / "mismatch.mkv"
+    _prepare_partial(dest, data, 3, "old-fid:1")
+    with _RangeServer(data) as srv:
+        download_url_to_file(srv.url, "cookie=1", dest, len(data), threading.Event(),
+                             lambda d, sp: None, identity="new-fid:%d" % len(data))
+    assert dest.read_bytes() == data
+
+
+def test_cancel_keeps_partial_for_resume(tmp_path):
+    data = os.urandom(64 * MB)
+    dest = tmp_path / "cancel.mkv"
+    cancel = threading.Event()
+
+    def progress(done, _speed):
+        if done > 4 * MB:
+            cancel.set()
+
+    with _RangeServer(data) as srv:
+        with pytest.raises(DownloadCanceled):
+            download_url_to_file(srv.url, "cookie=1", dest, len(data), cancel, progress)
+
+    assert not dest.exists()
+    part, meta = dl.part_paths(dest)
+    assert part.exists() and meta.exists()
+    assert dl.partial_bytes(dest) > 0
+    # 重试：从断点继续，最终文件完整
+    with _RangeServer(data) as srv2:
+        download_url_to_file(srv2.url, "cookie=1", dest, len(data), threading.Event(),
+                             lambda d, sp: None)
+    assert dest.read_bytes() == data
+
+
+def test_partial_bytes_reads_meta_not_filesize(tmp_path):
+    """part 是预分配的稀疏文件，st_size 等于总大小；进度必须读元数据。"""
+    data = os.urandom(32 * MB)
+    dest = tmp_path / "sparse.mkv"
+    _prepare_partial(dest, data, 2, "fid:1")
+    part, _ = dl.part_paths(dest)
+    assert part.stat().st_size == len(data)
+    assert 0 < dl.partial_bytes(dest) < len(data)
 
 
 def test_download_size_mismatch_raises(tmp_path):
     data = os.urandom(1024)
     dest = tmp_path / "x.mkv"
     # 服务器不支持 Range：总大小按预期的 1123 算，实际只给 1024 → 校验失败
-    with _RangeServer(data, support_range=False) as srv:
+    with _RangeServer(data, mode="no_range") as srv:
         with pytest.raises(DownloadError):
-            download_url_to_file(srv.url, "cookie=1", dest, len(data) + 99, 1, threading.Event(), lambda d, sp: None)
-    assert not dest.exists()
-    assert not dest.with_name(dest.name + ".part").exists()
+            download_url_to_file(srv.url, "cookie=1", dest, len(data) + 99, threading.Event(),
+                                 lambda d, sp: None)
+    part, meta = dl.part_paths(dest)
+    assert not dest.exists() and not part.exists() and not meta.exists()
 
 
 def test_http_error_raises(tmp_path):
     dest = tmp_path / "x.mkv"
     with pytest.raises(DownloadError):
-        download_url_to_file("http://127.0.0.1:1/nope", "cookie=1", dest, 100, 1, threading.Event(), lambda d, sp: None)
+        download_url_to_file("http://127.0.0.1:1/nope", "cookie=1", dest, 100,
+                             threading.Event(), lambda d, sp: None)
 
 
 def test_download_window_parse():
@@ -203,44 +383,6 @@ def test_local_dir_uses_library_root():
     assert local_dir_for_watch(w, s).replace("\\", "/") == "/nas/dl/明日乐园 (2026)"
 
 
-def test_effective_segments_keeps_ranges_small():
-    """单段跨度超过约 400MB 会被夸克限速；分片数只当下限，自动拆到每段 <=350MB。"""
-    from app.downloader import MAX_RANGE_BYTES, _split_ranges, effective_segments
-    total = 2326 * 1024 * 1024
-    n = effective_segments(total, 4)
-    assert n == 7                      # ceil(2326 / 350)
-    ranges = _split_ranges(total, n)
-    assert len(ranges) == 7
-    assert all((e - s + 1) <= MAX_RANGE_BYTES for s, e in ranges)
-    assert ranges[0][0] == 0 and ranges[-1][1] == total - 1
-    # 连续不重叠
-    for a, b in zip(ranges, ranges[1:]):
-        assert b[0] == a[1] + 1
-    # 用户要更多分片时按用户来，但有上限
-    assert effective_segments(total, 12) == 12
-    assert effective_segments(total, 100) == 32
-    # 小文件不强制拆分
-    assert effective_segments(200 * 1024 * 1024, 4) == 4
-
-
-def test_auto_segments_by_file_size():
-    """分片数=0（自动）：按文件大小决定，每段约 300MB，4~32 段。"""
-    from app.downloader import _split_ranges, effective_segments
-    mb = 1024 * 1024
-    assert effective_segments(20 * mb, 0) == 1                 # 很小小文件单连接
-    n = effective_segments(2326 * mb, 0)
-    assert n == 8                                              # ceil(2326/300)=8
-    n42 = effective_segments(4300 * mb, 0)
-    assert 14 <= n42 <= 15
-    n65 = effective_segments(6656 * mb, 0)
-    assert n65 == 23
-    assert effective_segments(20 * 1024 * mb, 0) == 32         # 上限 32
-    for total, req in ((2326 * mb, 0), (4300 * mb, 0), (6656 * mb, 0)):
-        ranges = _split_ranges(total, effective_segments(total, req))
-        assert max(e - s + 1 for s, e in ranges) <= 350 * mb
-        assert ranges[-1][1] == total - 1
-
-
 def test_stale_downloading_requeued_on_start():
     row, _ = db.upsert_download(7, "S01E01", "x.mkv", "f1", 100, "/tmp/x.mkv")
     db.update_download(row["id"], status="downloading", downloaded=50, speed=100)
@@ -257,3 +399,39 @@ def test_overwrite_mode_force_requeues_done_record():
     assert not c2 and r2["status"] == "done"
     r3, c3 = db.upsert_download(7, "S01E02", "y.mkv", "f2", 120, "/tmp/y.mkv", force=True)
     assert c3 and r3["status"] == "queued"
+
+
+def test_auto_concurrency_single_and_large_files():
+    """自动并发：只有 1 个任务→1；多个大文件→2；手动设置优先。"""
+    from app.downloader import downloader
+    downloader._auto_at = 0.0
+
+    db.upsert_download(1, "S01E01", "a.mkv", "f1", 4 * 1024 * MB, "/tmp/a.mkv")
+    assert downloader._concurrency() == 1
+
+    db.upsert_download(1, "S01E02", "b.mkv", "f2", 4 * 1024 * MB, "/tmp/b.mkv")
+    downloader._auto_at = 0.0
+    assert downloader._concurrency() == 2
+
+    db.update_settings({"download_concurrency": 4})
+    assert downloader._concurrency() == 4
+    db.update_settings({"download_concurrency": 0})
+
+
+def test_auto_concurrency_small_files():
+    """多个小文件（平均 <256MB）→ 3 个并行。"""
+    from app.downloader import downloader
+    downloader._auto_at = 0.0
+    for i in range(3):
+        db.upsert_download(1, f"S01E0{i}", f"{i}.mkv", f"f{i}", 100 * MB, f"/tmp/{i}.mkv")
+    assert downloader._concurrency() == 3
+
+
+def test_meta_is_valid_json(tmp_path):
+    dest = tmp_path / "m.mkv"
+    segs = [Segment(0, 0, 99, 50)]
+    _, meta = dl.part_paths(dest)
+    dl._write_meta(meta, 100, "fid:100", "etag-1", segs)
+    payload = json.loads(meta.read_text(encoding="utf-8"))
+    assert payload["total"] == 100 and payload["identity"] == "fid:100"
+    assert payload["segments"] == [[0, 99, 50]]

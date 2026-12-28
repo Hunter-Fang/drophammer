@@ -12,16 +12,14 @@ dist/
 .DS_Store
 
 # FPK 构建产物（build_fpk.py 生成）
-packaging/fnos/zhuigeng/app/app/
-packaging/fnos/zhuigeng/app/site-packages/
-packaging/fnos/zhuigeng/app/runtime/
-packaging/fnos/zhuigeng/app/run.py
-packaging/fnos/zhuigeng/app/ui/images/*.png
-packaging/fnos/zhuigeng/ICON.PNG
-packaging/fnos/zhuigeng/ICON_256.PNG
-packaging/fnos/zhuigeng/*.fpk
+packaging/fnos/drophammer/app/app/
+packaging/fnos/drophammer/app/site-packages/
+packaging/fnos/drophammer/app/runtime/
+packaging/fnos/drophammer/app/run.py
+packaging/fnos/drophammer/app/ui/images/*.png
+packaging/fnos/drophammer/ICON.PNG
+packaging/fnos/drophammer/ICON_256.PNG
+packaging/fnos/drophammer/*.fpk
 tools/fnpack/fnpack*
 
-.workbuddy/
-.tmpdata/
-packaging/fnos/zhuigeng/app/LICENSE
+packaging/fnos/drophammer/app/LICENSE

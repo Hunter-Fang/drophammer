@@ -2,9 +2,9 @@ FROM python:3.12-slim
 
 ENV PYTHONUNBUFFERED=1 \
     TZ=Asia/Shanghai \
-    ZHUIGENG_DATA_DIR=/data \
-    ZHUIGENG_HOST=0.0.0.0 \
-    ZHUIGENG_PORT=8668
+    DROPHAMMER_DATA_DIR=/data \
+    DROPHAMMER_HOST=0.0.0.0 \
+    DROPHAMMER_PORT=8668
 
 WORKDIR /app
 COPY requirements.txt ./

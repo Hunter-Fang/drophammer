@@ -2,14 +2,12 @@
 import json
 from pathlib import Path
 
-import pytest
-
 from app.planner import (
     Candidate,
     Existing,
     ShareFile,
     build_plan,
-    existing_from_names,
+    existing_from_paths,
 )
 
 FIXTURE = Path(__file__).parent / "fixtures" / "quark_share_demo.json"
@@ -38,7 +36,7 @@ def sf(name, path=None, fid=None, parent="0", size=1000, token=None):
 def test_existing_1_to_3_only_saves_rest():
     """用户核心诉求：网盘里已有 1~3 集，只补后面的。"""
     cand = fixture_candidate()
-    existing = existing_from_names(
+    existing = existing_from_paths(
         ["新聊斋.S01E01.1080p.mp4", "新聊斋.S01E02.1080p.mp4", "新聊斋.S01E03.1080p.mp4"], "tv", 1
     )
     plan = build_plan("tv", 1, "auto", False, [cand], existing, max_candidates=4, max_saves=30)
@@ -60,7 +58,7 @@ def test_existing_1_to_3_only_saves_rest():
 
 def test_all_episodes_saved_nothing_to_do():
     cand = fixture_candidate()
-    existing = existing_from_names([f"S01E{n:02d}.mkv" for n in range(1, 29)], "tv", 1)
+    existing = existing_from_paths([f"S01E{n:02d}.mkv" for n in range(1, 29)], "tv", 1)
     plan = build_plan("tv", 1, "auto", False, [cand], existing)
     assert plan.saves == []
     assert plan.missing_units == []
@@ -180,7 +178,7 @@ def test_movie_single_file():
     assert plan.saves[0].file.fid == "m4k"
 
     # 网盘里已经有视频 → 不重复保存
-    plan2 = build_plan("movie", 1, "auto", False, [cand], existing_from_names(["某电影.2026.1080p.mp4"], "movie", 1))
+    plan2 = build_plan("movie", 1, "auto", False, [cand], existing_from_paths(["某电影.2026.1080p.mp4"], "movie", 1))
     assert plan2.saves == []
 
 
@@ -198,3 +196,20 @@ def test_empty_files_no_crash():
     plan = build_plan("tv", 1, "auto", False, [cand], Existing())
     assert plan.saves == []
     assert plan.to_dict()["notes"]
+
+
+def test_existing_uses_directory_season():
+    """多季剧：已存判断必须看目录名里的季号，否则 Season 2/EP05 会被当成 S01E05（漏转存或重复转存）。"""
+    cand = Candidate("c", "某剧 第二季", "https://pan.quark.cn/s/c", "c", "st", files=[
+        sf("EP05.mkv", path="Season 2/EP05.mkv", fid="s2e5"),
+        sf("S02E06.mkv", path="Season 2/S02E06.mkv", fid="s2e6"),
+    ])
+    existing = existing_from_paths(["Season 2/EP05.mkv"], "tv", 1)
+    assert existing.units == {"S02E05"}
+    plan = build_plan("tv", 1, "auto", False, [cand], existing)
+    assert [e.unit for e in plan.saves] == ["S02E06"]
+
+
+def test_existing_chinese_season_dir():
+    existing = existing_from_paths(["第二季/第05集.mkv"], "tv", 1)
+    assert existing.units == {"S02E05"}

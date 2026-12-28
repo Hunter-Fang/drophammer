@@ -15,8 +15,6 @@ VIDEO_EXTS = {
     ".rmvb", ".rm", ".webm", ".m4v", ".mpg", ".mpeg", ".vob", ".iso", ".f4v",
 }
 ARCHIVE_EXTS = {".zip", ".rar", ".7z", ".tar", ".gz", ".tgz"}
-SUB_EXTS = {".srt", ".ass", ".ssa", ".sub", ".idx", ".sup", ".vtt"}
-IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".ico", ".svg"}
 
 # 广告 / 说明 / 引流类文件或目录
 JUNK_WORDS = (
@@ -354,7 +352,6 @@ def year_matches(text: str, year: str) -> bool:
     """标题里出现 4 位年份且与目标年份不一致 → False；没出现年份 → True。"""
     if not year:
         return True
-    years = _YEAR_RE.findall(text or "")
     # findall 只返回分组，重新找完整年份
     full = re.findall(r"(?<!\d)(?:19|20)\d{2}(?!\d)", text or "")
     if not full:

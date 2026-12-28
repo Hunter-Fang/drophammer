@@ -1,17 +1,17 @@
-"""把「追更」打成飞牛 fnOS 原生 FPK（无 Docker）。
+r"""把「大锤追更 DropHammer」打成飞牛 fnOS 原生 FPK（无 Docker）。
 
-产物：dist/fnos/zhuigeng-<version>-x86.fpk
+产物：dist/fnos/drophammer-<version>-x86.fpk
 
 流程
-  1. 组装工程目录 packaging/fnos/zhuigeng/app：后端代码 + 驱动依赖 + 桌面入口图标
-  2. 调官方 fnpack（--nosign，本地调试用未签名包）生成原始 fpk
+  1. 组装工程目录 packaging/fnos/drophammer/app：后端代码 + 驱动依赖 + 桌面入口图标
+  2. 调官方 fnpack（--nosign，未签名包；上架应用中心前需要签名）生成原始 fpk
   3. 修包（fnpack 在 Windows 上把所有文件写成 644/666，Linux 上无法执行）：
        - 外层 cmd/* 改成 755
        - 内层 app.tgz：并入 python-build-standalone 运行时（前缀 python/ → runtime/），
          可执行文件保留 755、符号链接保留；目录 755、普通文件 644
        - 重算 manifest.checksum（= md5(app.tgz)）
 用法
-  .venv/Scripts/python.exe packaging/fnos/build_fpk.py
+  .venv/bin/python packaging/fnos/build_fpk.py      # Windows 用 .venv\Scripts\python.exe
 """
 from __future__ import annotations
 
@@ -22,13 +22,12 @@ import os
 import re
 import shutil
 import subprocess
-import sys
 import tarfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 FNOS = Path(__file__).resolve().parent
-PKG = FNOS / "zhuigeng"
+PKG = FNOS / "drophammer"
 ASSETS = FNOS / "assets"
 BUILD = ROOT / ".build"
 DIST = ROOT / "dist" / "fnos"
