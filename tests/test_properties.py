@@ -82,12 +82,15 @@ def test_season_survives_directory_name(season, episode):
 
     防的 bug：Season 2/EP05.mkv 被当成 S01E05，导致多季剧漏转存或重复转存。
     """
+    from app.episode import _BAD_BEFORE_LEAD
     shapes = [
         f"Season {season}/EP{episode:02d}.mkv",
         f"第{season}季/第{episode}集.mkv",
         f"S{season:02d}/EP{episode:02d}.mkv",
-        f"Season {season}/{episode:02d}.mkv",
     ]
+    # 裸数字文件名里，264 / 265 / 720 这类会被当成编码标记（x264/x265）跳过——这是有意的防误判
+    if str(episode) not in _BAD_BEFORE_LEAD:
+        shapes.append(f"Season {season}/{episode:02d}.mkv")
     for path in shapes:
         mi = parse_media(path, default_season=1)
         assert (mi.season, mi.episode) == (season, episode), path
@@ -543,3 +546,40 @@ def test_douban_id_survives_every_link_shape(sid, kind, host):
     ]
     for shape in shapes:
         assert normalize_douban_id(shape) == str(sid), shape
+
+
+# ================================================================ 日期单元（bug：综艺/日更按日期命名的文件被整个跳过；上/下被合并成一份）
+
+@given(y=st.integers(min_value=2000, max_value=2099), mo=st.integers(min_value=1, max_value=12),
+       d=st.integers(min_value=1, max_value=28), part=st.sampled_from(["", "上", "下", "中"]))
+@FAST
+def test_date_units_roundtrip(y, mo, d, part):
+    """综艺/日更按日期命名：三种日期写法都要解析出同一个日期单元，分集标记要带上。"""
+    from app.episode import media_unit, parse_media, pretty_unit
+    date = f"{y:04d}{mo:02d}{d:02d}"
+    suffix = f"({part})" if part else ""
+    for name in (f"{date}{suffix}.mp4", f"{y}.{mo:02d}.{d:02d}{suffix}.mp4", f"{y}-{mo:02d}-{d:02d}{suffix}.mp4"):
+        mi = parse_media(name, 1)
+        assert mi.episode is None and mi.date == date, name
+        unit = media_unit("tv", mi)
+        assert unit == "D" + date + (f"-{part}" if part else ""), (name, unit)
+        assert pretty_unit(unit)
+
+
+def test_halves_never_collapse_into_one():
+    """同一期的上/下是两个文件，必须是两个单元——否则规划器只会转存其中一半。"""
+    from app.episode import media_unit, parse_media
+    units = [media_unit("tv", parse_media(n, 1)) for n in
+             ("20261226(上).mp4", "20261226(下).mp4", "2026.12.26_第1期上.mp4", "2026.12.26_第1期下.mp4")]
+    assert len(set(units)) == 4, units
+
+
+def test_planner_keeps_date_units_and_skips_existing():
+    """候选里的日期文件各自成单元；网盘里已有的日期文件不会被重复转存。"""
+    from app.planner import Candidate, build_plan, existing_from_paths
+    from app.planner import ShareFile
+    files = [ShareFile(fid=f"f{i}", fid_token=f"t{i}", name=n, path=n, parent_fid="0", size=100)
+             for i, n in enumerate(("20261224.mp4", "20261226(上).mp4", "20261226(下).mp4"))]
+    cand = Candidate("c", "某综艺", "https://pan.quark.cn/s/c", "c", "st", files=files)
+    plan = build_plan("tv", 1, "auto", False, [cand], existing_from_paths(["20261224.mp4"], "tv", 1))
+    assert sorted(e.unit for e in plan.saves) == ["D20261226-上", "D20261226-下"]

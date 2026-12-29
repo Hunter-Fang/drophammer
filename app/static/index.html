@@ -1004,10 +1004,17 @@ function statusPill(st){
 function unitPretty(u){
   if (!u) return "";
   if (u === "MOVIE") return "正片";
+  var part = "";
+  var pm = /-(上|下|中)$/.exec(u);
+  if (pm){ part = "（" + pm[1] + "）"; u = u.slice(0, pm.index); }
   var m = /^S(\d+)E(\d+)$/.exec(u);
-  if (!m) return u;
-  var s = parseInt(m[1], 10), e = parseInt(m[2], 10);
-  return s === 1 ? ("第" + e + "集") : ("S" + s + " E" + e);
+  if (m){
+    var s = parseInt(m[1], 10), e = parseInt(m[2], 10);
+    return (s === 1 ? ("第" + e + "集") : ("S" + s + " E" + e)) + part;
+  }
+  var d = /^D(\d{4})(\d{2})(\d{2})$/.exec(u);
+  if (d) return (parseInt(d[2], 10) + "月" + parseInt(d[3], 10) + "日") + part;
+  return u + part;
 }
 function toggleSwitch(el){
   el.classList.toggle("on");

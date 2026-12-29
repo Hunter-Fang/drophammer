@@ -227,7 +227,7 @@ class Watcher:
                         "reason": "", "files": 0}
             detail["candidates"].append(cand_log)
             try:
-                url = source.resolve_url(it.id)
+                url = source.resolve_url(it)      # 全网搜结果要整条回传才能取到链接
             except Exception as e:  # noqa: BLE001
                 cand_log["reason"] = f"取分享链接失败: {e}"
                 continue

@@ -234,6 +234,34 @@ def preference_bonus(text: str, pref: str) -> int:
 
 # ------------------------------------------------------------------ 组合解析
 
+_RE_DATE = re.compile(r"(?<!\d)(20\d{2})[.\-_]?(\d{2})[.\-_]?(\d{2})(?!\d)")
+_RE_PART_PATTERNS = (
+    re.compile(r"[（(]\s*(上|下|中)\s*[)）]"),
+    re.compile(r"期\s*(上|下|中)"),
+    re.compile(r"(上|下|中)集"),
+    re.compile(r"[-_]\s*(上|下|中)\s*(?:$|[.\s])"),
+)
+PART_ORDER = {"上": 1, "中": 2, "下": 3}
+
+
+def date_from_text(text: str) -> str | None:
+    """从文件名里取日期单元（综艺 / 日更按日期编号）：20261226、2026.12.26、2026-12-26。"""
+    for m in _RE_DATE.finditer(text or ""):
+        y, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        if 1 <= mo <= 12 and 1 <= d <= 31:
+            return f"{y:04d}{mo:02d}{d:02d}"
+    return None
+
+
+def part_from_text(text: str) -> str | None:
+    """分集标记：上 / 下 / 中（(1)(2) 这类数字后缀是重复文件，不算分集）。"""
+    for rx in _RE_PART_PATTERNS:
+        m = rx.search(text or "")
+        if m:
+            return m.group(1)
+    return None
+
+
 @dataclass(frozen=True)
 class MediaInfo:
     season: int | None
@@ -242,6 +270,8 @@ class MediaInfo:
     quality_text: str
     is_video: bool
     is_archive: bool
+    date: str | None = None          # 日期单元（综艺/日更）
+    part: str | None = None          # 上/下/中
 
 
 def parse_media(path: str, default_season: int = 1) -> MediaInfo:
@@ -285,6 +315,8 @@ def parse_media(path: str, default_season: int = 1) -> MediaInfo:
         quality_text=quality_label(quality_path),
         is_video=ext_of(name) in VIDEO_EXTS,
         is_archive=ext_of(name) in ARCHIVE_EXTS,
+        date=date_from_text(path) if episode is None else None,
+        part=part_from_text(path),
     )
 
 
@@ -294,13 +326,36 @@ def unit_key(kind: str, season: int | None, episode: int | None) -> str:
     return f"S{int(season or 1):02d}E{int(episode):02d}"
 
 
+def media_unit(kind: str, mi: MediaInfo) -> str | None:
+    """一个文件属于哪个「单元」（转存/去重的最小粒度）。
+
+    - 剧集：SxxEyy；带 上/下/中 的再拆成独立单元，避免只存一半
+    - 综艺 / 日更：没有集号但有日期 → D20261226（同样支持分集）
+    - 电影：MOVIE
+    - 既没集号也没日期：返回 None（剧集类直接跳过）
+    """
+    if kind == "movie":
+        return "MOVIE"
+    suffix = f"-{mi.part}" if mi.part else ""
+    if mi.episode is not None:
+        return f"S{int(mi.season or 1):02d}E{int(mi.episode):02d}{suffix}"
+    if mi.date:
+        return f"D{mi.date}{suffix}"
+    return None
+
+
 def pretty_unit(unit: str) -> str:
     if unit == "MOVIE":
         return "正片"
-    m = re.match(r"S(\d+)E(\d+)$", unit)
+    m = re.match(r"S(\d+)E(\d+)(?:-(上|下|中))?$", unit)
     if m:
         s, e = int(m.group(1)), int(m.group(2))
-        return f"第{e}集" if s == 1 else f"S{s}E{e:02d}"
+        base = f"第{e}集" if s == 1 else f"S{s}E{e:02d}"
+        return f"{base}（{m.group(3)}）" if m.group(3) else base
+    m = re.match(r"D(\d{4})(\d{2})(\d{2})(?:-(上|下|中))?$", unit)
+    if m:
+        base = f"{int(m.group(2))}月{int(m.group(3))}日"
+        return f"{base}（{m.group(4)}）" if m.group(4) else base
     return unit
 
 

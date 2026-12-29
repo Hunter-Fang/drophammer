@@ -11,13 +11,16 @@
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Any
 
 from .episode import (
     MediaInfo,
+    PART_ORDER,
     dirname,
     is_junk,
+    media_unit,
     parse_media,
     preference_bonus,
     pretty_unit,
@@ -119,9 +122,9 @@ def prepare_candidate(kind: str, default_season: int, pref: str, allow_archive: 
             # movie：先收集，后面再决定是"正片"还是"其实是个剧集"
             movies.append(e)
         else:
-            if mi.episode is None:
+            unit = media_unit(kind, mi)          # 集号 / 日期（综艺日更）/ 分集
+            if unit is None:
                 continue
-            unit = f"S{int(mi.season or 1):02d}E{int(mi.episode):02d}"
             ed = dirname(f.path)
             slot = editions.setdefault(ed, {})
             e = _entry(f, mi, unit, pref, cand)
@@ -216,14 +219,17 @@ def _edition_label(ed_path: str) -> str:
     return " / ".join(parts) if parts else "分享根目录"
 
 
-def _unit_sort_key(unit: str) -> tuple[int, int]:
+def _unit_sort_key(unit: str) -> tuple[int, int, int]:
+    """排序：电影 → 剧集（季, 集, 分集）→ 日期单元（日期, 分集）。"""
     if unit == "MOVIE":
-        return (0, 0)
-    try:
-        s, e = unit[1:].split("E")
-        return (int(s), int(e))
-    except ValueError:
-        return (999, 999)
+        return (0, 0, 0)
+    m = re.match(r"S(\d+)E(\d+)(?:-(上|下|中))?$", unit)
+    if m:
+        return (1, int(m.group(1)) * 10000 + int(m.group(2)), PART_ORDER.get(m.group(3) or "", 0))
+    m = re.match(r"D(\d{8})(?:-(上|下|中))?$", unit)
+    if m:
+        return (2, int(m.group(1)), PART_ORDER.get(m.group(2) or "", 0))
+    return (999, 999, 0)
 
 
 def build_plan(kind: str, default_season: int, pref: str, allow_archive: bool,
@@ -392,8 +398,9 @@ def existing_from_paths(paths: list[str], kind: str, default_season: int) -> Exi
         mi = parse_media(path, default_season)
         if mi.is_video:
             has_video = True
-            if mi.episode is not None:
-                units.add(f"S{int(mi.season or 1):02d}E{int(mi.episode):02d}")
+            unit = media_unit(kind, mi)
+            if unit is not None:
+                units.add(unit)
     if kind == "movie" and has_video:
         units.add("MOVIE")
     return Existing(units=units, has_video=has_video, names=set(paths))

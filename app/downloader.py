@@ -33,7 +33,7 @@ from typing import Callable
 import httpx
 
 from . import config, db, quark
-from .episode import is_archive, is_video, parse_media, unit_key
+from .episode import is_archive, is_video, media_unit, parse_media
 from .quark import DOWNLOAD_HEADERS, QuarkApiError, QuarkClient, normalize_dir
 
 log = logging.getLogger(config.APP_SLUG)
@@ -999,7 +999,7 @@ class Downloader:
                     lp = _non_conflict_path(lp)
                 # overwrite：沿用原路径，完成后 os.replace 覆盖
             mi = parse_media(name, int(watch.get("season") or 1))
-            unit = unit_key("movie" if watch.get("kind") == "movie" else "tv", mi.season, mi.episode)
+            unit = media_unit("movie" if watch.get("kind") == "movie" else "tv", mi) or ""
             row, created = db.upsert_download(
                 watch_id, unit, name, str(it.get("fid") or ""), size, lp,
                 force=(same_mode == "overwrite"),

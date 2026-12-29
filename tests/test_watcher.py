@@ -33,7 +33,7 @@ class FakeSource:
     def search(self, keyword, page=1, pan="quark", exact=True):
         return self.results if page == 1 else []
 
-    def resolve_url(self, item_id, pan="quark", use_cache=True):
+    def resolve_url(self, item, pan="quark", use_cache=True):
         self.resolve_calls += 1
         return "https://pan.quark.cn/s/c2c8044e601d"
 
