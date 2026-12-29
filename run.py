@@ -51,9 +51,33 @@ if "--backup" in sys.argv:
 
 _setup_logging()
 
+import os  # noqa: E402
+
 import uvicorn  # noqa: E402
 
 from app import config  # noqa: E402
 
+
+def gateway_socket_path() -> str:
+    """飞牛统一网关的 Unix Socket 路径：${TRIM_APPDEST}/<gatewaySocket>。
+
+    配了就只监听 socket（不占 TCP 端口，外部扫不到）；没配就退回 TCP 端口。
+    """
+    name = (config.GATEWAY_SOCKET or "").strip()
+    if not name:
+        return ""
+    if os.path.isabs(name):
+        return name
+    dest = os.environ.get("TRIM_APPDEST") or ""
+    return os.path.join(dest, name) if dest else ""
+
+
 if __name__ == "__main__":
-    uvicorn.run("app.main:app", host=config.HOST, port=config.PORT, log_level="info")
+    uds = gateway_socket_path()
+    if uds:
+        os.makedirs(os.path.dirname(uds) or ".", exist_ok=True)
+        if os.path.exists(uds):
+            os.remove(uds)          # 上次异常退出留下的死 socket
+        uvicorn.run("app.main:app", uds=uds, log_level="info")
+    else:
+        uvicorn.run("app.main:app", host=config.HOST, port=config.PORT, log_level="info")

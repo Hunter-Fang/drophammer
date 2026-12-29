@@ -5,6 +5,10 @@
 APP_DIR="${TRIM_APPDEST:-$(cd "$(dirname "$0")/.." && pwd)/target}"
 DATA_DIR="${TRIM_PKGVAR:-$APP_DIR/var}"
 PORT="${TRIM_SERVICE_PORT:-8668}"
+# 飞牛统一网关：只监听 Unix Socket（app/ui/config 里 gatewaySocket 声明的名字），不占 TCP 端口
+GATEWAY_SOCKET_NAME="app.sock"
+GATEWAY_PREFIX="/app/com.drophammer.app"
+SOCK="$APP_DIR/$GATEWAY_SOCKET_NAME"
 PY="$APP_DIR/runtime/bin/python3"
 LOG_FILE="$DATA_DIR/drophammer.log"
 PID_FILE="$DATA_DIR/drophammer.pid"
@@ -34,7 +38,16 @@ is_running() {
 }
 
 health_ok() {
-    "$PY" -c 'import sys, urllib.request; sys.exit(0 if urllib.request.urlopen("http://127.0.0.1:" + sys.argv[1] + "/api/health", timeout=1).status == 200 else 1)' "$PORT" 2>/dev/null
+    # 走网关 socket 探活：GET /api/health（免鉴权），返回 200 就算就绪
+    "$PY" -c 'import socket, sys
+s = socket.socket(socket.AF_UNIX); s.settimeout(2)
+try:
+    s.connect(sys.argv[1])
+    s.sendall(b"GET /api/health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+    head = s.recv(64)
+finally:
+    s.close()
+sys.exit(0 if head.split(b"\r\n")[0].endswith(b"200") else 1)' "$SOCK" 2>/dev/null
 }
 
 check_runtime() {
@@ -66,8 +79,10 @@ start_app() {
 
     # 注意：环境变量必须在 check_runtime 之前导出——自检也要用 PYTHONPATH 找 site-packages 里的依赖
     export DROPHAMMER_DATA_DIR="$DATA_DIR"
-    export DROPHAMMER_HOST="0.0.0.0"
+    export DROPHAMMER_HOST="127.0.0.1"
     export DROPHAMMER_PORT="$PORT"
+    export DROPHAMMER_GATEWAY_SOCKET="$GATEWAY_SOCKET_NAME"
+    export DROPHAMMER_GATEWAY_PREFIX="$GATEWAY_PREFIX"
     export DROPHAMMER_SCHEDULER="1"
     export PYTHONPATH="$APP_DIR/site-packages"
     export PYTHONUNBUFFERED="1"
@@ -75,7 +90,8 @@ start_app() {
 
     check_runtime || return 1
 
-    log_msg "starting: app_dir=$APP_DIR data_dir=$DATA_DIR port=$PORT user=$(id -un 2>/dev/null)"
+    rm -f "$SOCK" 2>/dev/null
+    log_msg "starting: app_dir=$APP_DIR data_dir=$DATA_DIR socket=$SOCK user=$(id -un 2>/dev/null)"
     cd "$APP_DIR" || { fail "应用目录不存在：$APP_DIR"; return 1; }
 
     # 与 fnOS 官方模板一致：nohup 后台启动（不要用 setsid，setsid 在调用方是进程组长时
@@ -97,7 +113,7 @@ start_app() {
         sleep 0.5
         i=$((i + 1))
     done
-    fail "等待服务就绪超时（30 秒，端口 $PORT）"
+    fail "等待服务就绪超时（30 秒，socket $SOCK）"
     return 1
 }
 
@@ -117,7 +133,7 @@ stop_app() {
     if check_process "$pid"; then
         kill -KILL "$pid" 2>/dev/null
     fi
-    rm -f "$PID_FILE"
+    rm -f "$PID_FILE" "$SOCK"
     return 0
 }
 

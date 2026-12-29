@@ -10,7 +10,7 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 APP_NAME = "DropHammer"          # 英文名
 APP_TITLE = "大锤追更"            # 中文名
 APP_SLUG = "drophammer"          # 机器标识（fnOS appname / 日志文件名 / Cookie 名）
-APP_VERSION = "1.2.0"
+APP_VERSION = "1.3.0"
 
 
 def env(name: str, default: str = "") -> str:
@@ -38,6 +38,21 @@ STATIC_DIR = Path(__file__).resolve().parent / "static"
 HOST = env("HOST", "0.0.0.0")
 PORT = env_int("PORT", 8668)
 
+# ------------------------------------------------------------------ 统一网关 / 鉴权
+# 飞牛统一网关：fnOS 先校验 NAS 登录态，再把请求转发到应用监听的 Unix Socket，
+# 并附带 X-Trim-Userid / X-Trim-Isadmin / X-Trim-Username。
+GATEWAY_PREFIX = env("GATEWAY_PREFIX", "/app/com.drophammer.app").rstrip("/")
+# socket 文件名（放在已安装应用的 target 目录，即 ${TRIM_APPDEST}/<名字>）；留空则走 TCP 端口
+GATEWAY_SOCKET = env("GATEWAY_SOCKET", "")
+# 鉴权模式：
+#   both     网关身份优先，没有网关身份时回落到访问密码（默认，兼容直连/本地调试）
+#   gateway  只认网关身份（没有 X-Trim-* 一律 401）
+#   password 只认访问密码（1.2.0 的行为）
+AUTH_MODE = env("AUTH", "both").strip().lower()
+# 只有「请求确实是从网关 socket 进来的」才信任 X-Trim-* 头；TCP 端口上这些头可以伪造。
+# 自建反代把网关头透传过来时，用它显式放行。
+TRUST_GATEWAY_HEADERS = env("TRUST_GATEWAY_HEADERS", "0") == "1"
+
 # 搜索站：so.liumingye.cn（下歌吧）。仅作低频使用，内置限速，请勿调小。
 SEARCH_BASE = env("SEARCH_BASE", "https://so.liumingye.cn").rstrip("/")
 SEARCH_MIN_INTERVAL = float(env("SEARCH_MIN_INTERVAL", "1.3"))
@@ -52,8 +67,7 @@ SCHEDULER_ENABLED = env("SCHEDULER", "1") != "0"
 # 反代场景：浏览器看到的域名与后端 Host 头不一致时，写操作的 Origin 校验会误杀。
 # 把对外访问的「域名:端口」列进来（逗号分隔），这些来源的写操作直接放行。
 TRUSTED_ORIGINS = {o.strip().lower() for o in env("TRUSTED_ORIGINS", "").split(",") if o.strip()}
-# 跨站写保护开关：本项目没有登录鉴权（访问控制交给飞牛 fnOS），它只是纵深防御，
-# 判不出来源时一律放行；实在碍事可以 DROPHAMMER_CSRF=0 关掉。
+# 跨站写保护开关：它是纵深防御，判不出来源时一律放行；实在碍事可以 DROPHAMMER_CSRF=0 关掉。
 CSRF_ENABLED = env("CSRF", "1") != "0"
 
 USER_AGENT = (

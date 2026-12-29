@@ -3,10 +3,11 @@
     "com.drophammer.app.Application": {
       "title": "大锤追更",
       "icon": "images/icon_{0}.png",
-      "type": "url",
-      "protocol": "http",
-      "port": "8668",
-      "url": "/",
+      "type": "iframe",
+      "protocol": "",
+      "gatewayPrefix": "/app/com.drophammer.app",
+      "gatewaySocket": "app.sock",
+      "url": "/app/com.drophammer.app",
       "allUsers": true
     }
   }

@@ -30,7 +30,8 @@ def test_business_api_requires_login():
     # 免鉴权的只有首页、存活探针与鉴权自身
     assert c.get("/").status_code == 200
     assert c.get("/api/health").json() == {"ok": True}
-    assert c.get("/api/auth/status").json() == {"configured": False, "authenticated": False}
+    st = c.get("/api/auth/status").json()
+    assert st["configured"] is False and st["authenticated"] is False
 
 
 # 跨站写保护只作用于「浏览器能不经预检就跨站发出」的请求：没有请求体、没有 JSON 头的 POST。

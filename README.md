@@ -157,14 +157,17 @@
 
 ## 安全说明
 
-**所有业务接口都要登录**（应用用自己的端口对外服务，不经过飞牛统一网关，所以自带鉴权）：
+**访问由飞牛统一网关把关，应用自己不再暴露端口**（1.3.0 起）：
 
-- 首次打开会要求设置**访问密码**（至少 8 位）。密码用 PBKDF2-HMAC-SHA256（210 000 轮 + 随机盐）存储，库里只有哈希。
-- 登录后发一个会话令牌：浏览器用 `HttpOnly` + `SameSite=Lax` Cookie，脚本/客户端可用 `X-Auth-Token` 头；库里只存令牌的 SHA-256。会话 14 天滑动过期。
-- 免鉴权的只有首页（登录界面）、`/api/health`（只回 `{"ok": true}`）与鉴权自身（`/api/auth/status|login|setup`）。
-  **没设密码时业务接口同样 401**——初始化之前也不会裸奔。
-- 登录限速：同一来源 IP 连续失败 5 次开始锁定（60 秒起，翻倍，上限 15 分钟），重启应用可立即解除。
-- 改密码要验旧密码，改完会把其它设备上的会话全部踢掉。
+- `app/ui/config` 用 `gatewayPrefix` + `gatewaySocket` 注册入口，应用只监听 `${TRIM_APPDEST}/app.sock` 这个 Unix Socket，
+  manifest 里不再声明 `service_port`——**外部扫不到任何端口**。
+- 飞牛 fnOS 先校验 NAS 登录态，再把请求转发到 socket，并附带 `X-Trim-Userid` / `X-Trim-Isadmin` / `X-Trim-Username`。
+  应用把它们当作可信身份：**所有 NAS 用户都能用**（看、预览、追更、下载），**高危操作只允许管理员**
+  （删除追更、重置追更、恢复备份、解绑夸克、清空日志、改访问密码）。
+- 只有「请求确实是从网关 socket 进来的」才信任这三个头（按 `scope["server"]` 判断）；
+  TCP 端口上它们可以被伪造，所以默认不认。自建反代透传网关头时用 `DROPHAMMER_TRUST_GATEWAY_HEADERS=1` 显式放行。
+- 没有网关身份时回落到访问密码会话（`DROPHAMMER_AUTH=both`，默认；`gateway` = 只认网关，`password` = 只认密码），
+  用于本地调试或直连场景。密码 PBKDF2-HMAC-SHA256（210 000 轮 + 随机盐）存储，登录失败限速。
 
 应用自身还保留这些防护：
 

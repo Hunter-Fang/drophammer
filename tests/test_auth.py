@@ -18,13 +18,15 @@ def _c() -> TestClient:
 
 def test_setup_then_business_api_opens():
     c = _c()
-    assert c.get("/api/auth/status").json() == {"configured": False, "authenticated": False}
+    st = c.get("/api/auth/status").json()
+    assert st["configured"] is False and st["authenticated"] is False
     assert c.get("/api/settings").status_code == 401          # 没设密码时业务接口也不放行
 
     r = c.post("/api/auth/setup", json={"password": PW})
     assert r.status_code == 200 and r.json()["ok"] is True
     assert c.get("/api/settings").status_code == 200          # 带上会话就能访问
-    assert c.get("/api/auth/status").json() == {"configured": True, "authenticated": True}
+    st = c.get("/api/auth/status").json()
+    assert st["configured"] is True and st["authenticated"] is True
 
 
 def test_setup_only_once():

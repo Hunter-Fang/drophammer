@@ -139,6 +139,7 @@ def _csrf_reachable(request: Request) -> bool:
 
 @app.middleware("http")
 async def security_guard(request: Request, call_next):
+    _strip_gateway_prefix(request)
     if (config.CSRF_ENABLED and request.method not in ("GET", "HEAD")
             and db.get_settings().get("csrf_protect", True) and _csrf_reachable(request)):
         # 跨站写保护：只有能明确判定「来源是另一个主机」才拒绝（详见 _same_origin）。
@@ -151,9 +152,16 @@ async def security_guard(request: Request, call_next):
             log.warning("拒绝跨站写请求：%s", detail)
             db.add_log("system", "warn", "拒绝跨站写请求", detail)
             return JSONResponse({"detail": "跨站请求被拒绝"}, status_code=403)
-    # 身份验证：除登录/初始化与首页外，所有接口都要有效会话（应用中心审核要求）
-    if not _is_public_path(request.url.path) and not _authenticated(request):
-        return JSONResponse({"detail": "需要登录", "need_auth": True}, status_code=401)
+    # 身份验证：除登录/初始化与首页外，所有接口都要有效身份（飞牛网关身份或访问密码会话）
+    path = request.url.path
+    if not _is_public_path(path):
+        identity = _identity(request)
+        if not identity:
+            return JSONResponse({"detail": "需要登录", "need_auth": True}, status_code=401)
+        if _needs_admin(request.method, path) and not identity.get("is_admin"):
+            db.add_log("system", "warn", "拒绝非管理员操作",
+                       f"{request.method} {path} · 用户 {identity.get('username') or identity.get('uid')}")
+            return JSONResponse({"detail": "该操作需要飞牛管理员身份"}, status_code=403)
     response = await call_next(request)
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("Referrer-Policy", "same-origin")
@@ -168,9 +176,62 @@ SESSION_COOKIE = f"{config.APP_SLUG}_session"
 # 免鉴权路径：首页（登录界面）、健康检查、鉴权自身
 PUBLIC_PATHS = {"/", "/api/health", "/api/auth/status", "/api/auth/login", "/api/auth/setup"}
 
+# 高危操作：只有飞牛管理员（X-Trim-Isadmin: true）能做
+_ADMIN_RULES = (
+    ("DELETE", re.compile(r"^/api/watches/\d+$")),
+    ("POST", re.compile(r"^/api/watches/\d+/reset$")),
+    ("POST", re.compile(r"^/api/backup/restore$")),
+    ("POST", re.compile(r"^/api/quark/unbind$")),
+    ("POST", re.compile(r"^/api/logs/clear$")),
+    ("POST", re.compile(r"^/api/auth/password$")),
+)
+
+
+def _needs_admin(method: str, path: str) -> bool:
+    return any(m == method and rx.match(path) for m, rx in _ADMIN_RULES)
+
+
+def _strip_gateway_prefix(request: Request) -> None:
+    """网关转发时带着公开前缀（/app/xxx）；剥掉它，路由与前端都按无前缀工作。"""
+    prefix = config.GATEWAY_PREFIX
+    if not prefix:
+        return
+    scope = request.scope
+    path = scope.get("path") or ""
+    if path == prefix or path.startswith(prefix + "/"):
+        scope["path"] = path[len(prefix):] or "/"
+        scope["root_path"] = (scope.get("root_path") or "") + prefix
+
 
 def _is_public_path(path: str) -> bool:
     return path in PUBLIC_PATHS or path.startswith("/static/")
+
+
+def _from_gateway(request: Request) -> bool:
+    """这条请求是不是从网关的 Unix Socket 进来的。
+
+    只有走 socket 的请求才允许信任 X-Trim-* 头——TCP 端口上任何人都能伪造这三个头。
+    """
+    if config.TRUST_GATEWAY_HEADERS:
+        return True
+    server = request.scope.get("server") or ()
+    sock = server[0] if isinstance(server, (list, tuple)) and server else ""
+    return isinstance(sock, str) and sock.startswith("/")
+
+
+def _gateway_user(request: Request) -> dict | None:
+    """飞牛统一网关转发过来的可信身份。"""
+    if not _from_gateway(request):
+        return None
+    uid = (request.headers.get("x-trim-userid") or "").strip()
+    if not uid:
+        return None
+    return {
+        "uid": uid,
+        "username": (request.headers.get("x-trim-username") or "").strip(),
+        "is_admin": (request.headers.get("x-trim-isadmin") or "").strip().lower() == "true",
+        "source": "gateway",
+    }
 
 
 def _session_token(request: Request) -> str:
@@ -178,19 +239,38 @@ def _session_token(request: Request) -> str:
     return (request.cookies.get(SESSION_COOKIE) or request.headers.get("x-auth-token") or "").strip()
 
 
-def _authenticated(request: Request) -> bool:
+def _session_user(request: Request) -> dict | None:
     token = _session_token(request)
     if not token:
-        return False
+        return None
     digest = auth.token_digest(token)
     row = db.get_session(digest)
     if not row:
-        return False
+        return None
     if row.get("expires_at") and row["expires_at"] < db.now_iso():
         db.delete_session(digest)
-        return False
+        return None
     db.touch_session(digest, auth.SESSION_TTL_SECONDS)
-    return True
+    # 访问密码是单人模式：拿到会话就是管理员
+    return {"uid": "local", "username": "访问密码", "is_admin": True, "source": "password"}
+
+
+def _identity(request: Request) -> dict | None:
+    """当前请求的身份：网关身份优先，其次访问密码会话；按 AUTH_MODE 决定认哪个。"""
+    mode = config.AUTH_MODE
+    if mode in ("both", "gateway"):
+        user = _gateway_user(request)
+        if user:
+            return user
+        if mode == "gateway":
+            return None
+    if mode in ("both", "password"):
+        return _session_user(request)
+    return None
+
+
+def _authenticated(request: Request) -> bool:
+    return _identity(request) is not None
 
 
 def _client_ip(request: Request) -> str:
@@ -235,8 +315,16 @@ class PasswordIn(BaseModel):
 
 @app.get("/api/auth/status")
 def auth_status(request: Request):
-    """登录界面用：只回「有没有设密码 / 当前是否已登录」，不带任何业务数据。"""
-    return {"configured": bool(db.get_password_hash()), "authenticated": _authenticated(request)}
+    """登录界面用：只回鉴权模式与当前身份，不带任何业务数据。"""
+    ident = _identity(request) or {}
+    return {
+        "mode": config.AUTH_MODE,
+        "configured": bool(db.get_password_hash()),
+        "authenticated": bool(ident),
+        "is_admin": bool(ident.get("is_admin")),
+        "username": ident.get("username", ""),
+        "source": ident.get("source", ""),
+    }
 
 
 @app.post("/api/auth/setup")

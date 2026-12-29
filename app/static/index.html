@@ -386,8 +386,10 @@ footer.foot{color:var(--ink-3);font-size:var(--fs-12);text-align:center;margin-t
     <div class="brand mb-3"><svg class="mascot" data-mascot="idle"></svg><div><h1>大锤追更</h1><small>drophammer · 夸克网盘自动追新</small></div></div>
     <h2 id="authTitle">登录</h2>
     <p class="muted small" id="authHint"></p>
-    <div class="field"><label for="authPw">访问密码</label><input id="authPw" type="password" autocomplete="current-password" onkeydown="if(event.key==='Enter')submitAuth()"></div>
-    <div class="field hidden" id="authPw2Wrap"><label for="authPw2">再输入一次</label><input id="authPw2" type="password" autocomplete="new-password" onkeydown="if(event.key==='Enter')submitAuth()"></div>
+    <div id="authFields">
+      <div class="field"><label for="authPw">访问密码</label><input id="authPw" type="password" autocomplete="current-password" onkeydown="if(event.key==='Enter')submitAuth()"></div>
+      <div class="field hidden" id="authPw2Wrap"><label for="authPw2">再输入一次</label><input id="authPw2" type="password" autocomplete="new-password" onkeydown="if(event.key==='Enter')submitAuth()"></div>
+    </div>
     <div class="notice err mt-3 hidden" id="authErr"></div>
     <button class="btn primary" id="authBtn" onclick="submitAuth()">登录</button>
   </div>
@@ -517,14 +519,14 @@ footer.foot{color:var(--ink-3);font-size:var(--fs-12);text-align:center;margin-t
       <details class="set-fold">
         <summary>安全<span class="fold-desc">访问密码、登录会话与跨站写保护</span></summary>
         <div class="set-body">
-          <div class="notice">所有业务接口都需要登录后才能访问（会话 14 天滑动过期，Cookie 为 HttpOnly）。改密码会把其它设备上的登录全部踢掉。</div>
-          <div class="g3 mt-3">
+          <div class="notice" id="authInfo">所有业务接口都需要登录后才能访问。</div>
+          <div class="g3 mt-3" id="pwFields">
             <div class="field"><label for="s-pw-current">当前密码</label><input id="s-pw-current" type="password" autocomplete="current-password"></div>
             <div class="field"><label for="s-pw-new">新密码（至少 8 位）</label><input id="s-pw-new" type="password" autocomplete="new-password"></div>
             <div class="field"><label for="s-pw-new2">再输入一次</label><input id="s-pw-new2" type="password" autocomplete="new-password"></div>
           </div>
-          <div class="row-end mt-3">
-            <button class="btn" onclick="logout()">退出登录</button>
+          <div class="row-end mt-3" id="pwActions">
+            <button class="btn" id="logoutBtn" onclick="logout()">退出登录</button>
             <button class="btn primary" id="pwBtn" onclick="changePassword()">修改访问密码</button>
           </div>
           <div class="tog-row mt-3"><div class="desc"><b>跨站写保护</b><span>拦截其它网站用浏览器直接发来的写操作（如「全部取消」「清空记录」）。带 JSON 体的写操作由浏览器的 CORS 预检兜底，不受此项影响。通过飞牛 APP 外网中继访问时如果仍被误拦，可以关掉。</span></div><button class="switch" id="s-csrf" role="switch" aria-checked="false" aria-label="跨站写保护" onclick="toggleSwitch(this)"></button></div>
@@ -758,7 +760,7 @@ footer.foot{color:var(--ink-3);font-size:var(--fs-12);text-align:center;margin-t
     </div>
     <div class="modal-foot">
       <span class="small muted push" id="logMeta"></span>
-      <a class="btn" href="/api/diagnostics/export">下载诊断包</a>
+      <a class="btn" id="diagLink" href="/api/diagnostics/export">下载诊断包</a>
       <button class="btn primary" onclick="closeModal('mLogs')">关闭</button>
     </div>
   </div>
@@ -788,7 +790,8 @@ var S = {
   dl: null, dlStats: {}, dlTimer: null, dlFilter: "all",
   fsPath: "",
   delId: null, resetId: null, deleting: false, resetting: false,
-  auth: { configured: false, mode: "login" }, authToken: "",
+  auth: { configured: false, mode: "login", serverMode: "both", isAdmin: false, username: "", source: "" }, authToken: "",
+  base: "",
   logs: [], logCat: "", logLevel: "", logQ: "", logMeta: null, logTimer: null, logSearchTimer: null,
   statusTimer: null,
   // 弹窗栈（Esc 只关最上层）与确认弹窗回调
@@ -798,6 +801,11 @@ var S = {
 };
 
 function $(id){ return document.getElementById(id); }
+// 网关前缀：页面可能挂在 /app/xxx 下，所有请求都要带上它
+S.base = (function(){
+  var p = location.pathname.replace(/\/index\.html$/, "").replace(/\/+$/, "");
+  return p === "/" ? "" : p;
+})();
 function esc(s){ return String(s == null ? "" : s).replace(/[&<>"']/g, function(c){ return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]; }); }
 function sleep(ms){ return new Promise(function(r){ setTimeout(r, ms); }); }
 
@@ -1004,7 +1012,7 @@ async function api(path, opts){
   var tok = S.authToken || "";
   if (!tok){ try { tok = sessionStorage.getItem("dh_token") || ""; } catch(e){} }
   if (tok) o.headers["X-Auth-Token"] = tok;
-  var res = await fetch(path, o);
+  var res = await fetch(S.base + path, o);
   var fresh = res.headers.get("X-Auth-Token");
   if (fresh){ S.authToken = fresh; try { sessionStorage.setItem("dh_token", fresh); } catch(e){} }
   var data = null; try { data = await res.json(); } catch(e){}
@@ -1265,7 +1273,7 @@ function renderWatches(){
     }
     return '<div class="witem ' + (w.enabled ? "" : "off") + '">' +
       '<div class="wcover" data-id="' + Number(w.id) + '">' + kindIcon(w.kind) +
-        (w.cover_url ? '<img src="/api/cover?u=' + encodeURIComponent(w.cover_url) + '" alt="" loading="lazy" onerror="this.remove()">' : "") +
+        (w.cover_url ? '<img src="' + S.base + '/api/cover?u=' + encodeURIComponent(w.cover_url) + '" alt="" loading="lazy" onerror="this.remove()">' : "") +
       '</div>' +
       '<div class="wmain">' +
         '<div class="wtitle">' + esc(w.title) +
@@ -2158,7 +2166,7 @@ async function runBackup(){
   } catch(e){ if (!(e && e.silent)) toast(e.message, "error"); }
   finally { btn.classList.remove("loading"); btn.disabled = false; }
 }
-function exportBackup(){ window.location.href = "/api/backup/export"; }
+function exportBackup(){ window.location.href = S.base + "/api/backup/export"; }
 async function restoreBackup(path){
   path = (path || $("restorePath").value || "").trim();
   if (!path){ toast("请先填写备份文件路径", "error"); return; }
@@ -2199,21 +2207,33 @@ document.addEventListener("keydown", function(e){
 
 /* ---------------- 访问鉴权 ---------------- */
 async function checkAuth(){
-  try { var st = await api("/api/auth/status"); S.auth.configured = !!st.configured; return !!st.authenticated; }
-  catch(e){ return false; }
+  try {
+    var st = await api("/api/auth/status");
+    S.auth.configured = !!st.configured;
+    S.auth.serverMode = st.mode || "both";
+    S.auth.isAdmin = !!st.is_admin;
+    S.auth.username = st.username || "";
+    S.auth.source = st.source || "";
+    return !!st.authenticated;
+  } catch(e){ return false; }
 }
 function showAuthGate(){
+  var gw = S.auth.serverMode === "gateway";
   S.auth.mode = S.auth.configured ? "login" : "setup";
-  $("authTitle").textContent = S.auth.mode === "setup" ? "设置访问密码" : "登录";
-  $("authHint").textContent = S.auth.mode === "setup"
-    ? "首次使用请先设置访问密码（至少 8 位）。设置后所有接口都要登录才能访问。"
-    : "请输入访问密码后继续。";
+  $("authTitle").textContent = gw ? "需要飞牛登录" : (S.auth.mode === "setup" ? "设置访问密码" : "登录");
+  $("authHint").textContent = gw
+    ? "本应用通过飞牛统一网关提供访问，必须带 NAS 登录态。请从飞牛「应用中心 → 大锤追更」打开，不要直接访问应用端口。"
+    : (S.auth.mode === "setup"
+        ? "首次使用请先设置访问密码（至少 8 位）。设置后所有接口都要登录才能访问。"
+        : "请输入访问密码后继续。");
+  $("authFields").classList.toggle("hidden", gw);
+  $("authBtn").classList.toggle("hidden", gw);
   $("authPw2Wrap").classList.toggle("hidden", S.auth.mode !== "setup");
   $("authBtn").textContent = S.auth.mode === "setup" ? "设置并登录" : "登录";
   $("authErr").classList.add("hidden");
   $("authPw").value = ""; $("authPw2").value = "";
   $("authGate").classList.remove("hidden");
-  setTimeout(function(){ try { $("authPw").focus(); } catch(e){} }, 60);
+  if (!gw) setTimeout(function(){ try { $("authPw").focus(); } catch(e){} }, 60);
 }
 function hideAuthGate(){ $("authGate").classList.add("hidden"); }
 async function submitAuth(){
@@ -2255,7 +2275,21 @@ async function changePassword(){
 }
 
 /* ---------------- 启动 ---------------- */
+function renderAuthPanel(){
+  var gw = S.auth.serverMode === "gateway";
+  $("pwFields").classList.toggle("hidden", gw);
+  $("pwActions").classList.toggle("hidden", gw);
+  if (gw || S.auth.source === "gateway"){
+    $("authInfo").textContent = "登录由飞牛 NAS 账号提供（统一网关）" +
+      (S.auth.username ? "：当前 " + S.auth.username : "") +
+      (S.auth.isAdmin ? "（管理员）" : "（普通用户：删除/重置/恢复备份等高危操作不可用）") + "。";
+  } else {
+    $("authInfo").textContent = "当前通过访问密码登录（会话 14 天滑动过期，Cookie 为 HttpOnly）。改密码会把其它设备上的登录全部踢掉。";
+  }
+}
 async function startApp(){
+  var dl = $("diagLink"); if (dl) dl.href = S.base + "/api/diagnostics/export";
+  renderAuthPanel();
   await refreshAll();
   MASCOT.mountAll();
   if (!S.statusTimer) S.statusTimer = setInterval(refreshStatus, 3500);
