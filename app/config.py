@@ -10,7 +10,7 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 APP_NAME = "DropHammer"          # 英文名
 APP_TITLE = "大锤追更"            # 中文名
 APP_SLUG = "drophammer"          # 机器标识（fnOS appname / 日志文件名 / Cookie 名）
-APP_VERSION = "1.1.4"
+APP_VERSION = "1.1.5"
 
 
 def env(name: str, default: str = "") -> str:
@@ -96,6 +96,7 @@ DEFAULT_SETTINGS: dict = {
     "download_retry_interval": 15,  # 重试间隔（秒）
     "download_window": "",          # 仅在该时段下载，如 "00:00-07:00"（支持跨午夜，起止相同=全天，空=全天）
     "auto_create_dir": True,        # 目标目录不存在时自动创建
+    "csrf_protect": True,           # 跨站写保护（只拦浏览器能不经预检就跨站发出的请求）
     "default_interval_minutes": 360,
     "default_auto_save": False,     # 新建追更默认只预览不转存
     "search_pages": 2,              # 每个关键词抓取搜索站几页（每页约 10 条）

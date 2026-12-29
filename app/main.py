@@ -111,11 +111,35 @@ def _same_origin(origin: str, request: Request) -> bool:
     return o_host in hosts
 
 
+# 浏览器「不经预检就能跨站发出」的请求形态：GET/HEAD/POST + 简单 Content-Type + 没有自定义头。
+# 反过来，带 JSON 体或自定义头的写操作浏览器必须先发 CORS 预检，而本项目从不返回 CORS 头，
+# 预检必然失败——这类请求本来就不可能被跨站发出，所以不需要（也不应该）再查 Origin：
+# 飞牛 APP 走外网中继时，Origin 是中继域名、Host 被改写成内网地址，查了只会误伤。
+_SIMPLE_CONTENT_TYPES = ("", "text/plain", "application/x-www-form-urlencoded", "multipart/form-data")
+_BROWSER_HEADERS = {
+    "accept", "accept-encoding", "accept-language", "cache-control", "connection", "content-language",
+    "content-length", "content-type", "cookie", "dnt", "host", "origin", "pragma", "priority", "range",
+    "referer", "sec-ch-ua", "sec-ch-ua-mobile", "sec-ch-ua-platform", "sec-fetch-dest",
+    "sec-fetch-mode", "sec-fetch-site", "te", "transfer-encoding", "upgrade-insecure-requests",
+    "user-agent",
+}
+
+
+def _csrf_reachable(request: Request) -> bool:
+    """这个请求能不能被别的网站用浏览器「直接」发出来（不经预检）。"""
+    if request.method not in ("GET", "HEAD", "POST"):
+        return False
+    ct = (request.headers.get("content-type") or "").split(";")[0].strip().lower()
+    if ct not in _SIMPLE_CONTENT_TYPES:
+        return False
+    return all(name.lower() in _BROWSER_HEADERS for name in request.headers.keys())
+
+
 @app.middleware("http")
 async def security_guard(request: Request, call_next):
-    if request.method in ("POST", "PUT", "PATCH", "DELETE") and config.CSRF_ENABLED:
+    if (config.CSRF_ENABLED and request.method not in ("GET", "HEAD")
+            and db.get_settings().get("csrf_protect", True) and _csrf_reachable(request)):
         # 跨站写保护：只有能明确判定「来源是另一个主机」才拒绝（详见 _same_origin）。
-        # 不再单独拿 Sec-Fetch-Site 判罪——网关/中转/WebView 场景下它经常与后端视角不一致。
         origin = request.headers.get("origin") or ""
         if origin and not _same_origin(origin, request):
             detail = (f"Origin={origin} Host={request.headers.get('host', '')} "
@@ -575,7 +599,7 @@ def settings_put(patch: dict[str, Any] = Body(...)):
     for k, v in patch.items():
         if k not in allowed:
             continue
-        if k in ("auto_create_dir", "default_auto_save", "year_strict", "download_auto"):
+        if k in ("auto_create_dir", "default_auto_save", "year_strict", "download_auto", "csrf_protect"):
             clean[k] = bool(v)
         elif k in ("search_pages", "scan_candidates", "default_interval_minutes",
                    "default_max_candidates", "default_max_saves", "download_retries"):

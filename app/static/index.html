@@ -491,6 +491,14 @@ footer.foot{color:var(--ink-3);font-size:var(--fs-12);text-align:center;margin-t
       </details>
 
       <details class="set-fold">
+        <summary>安全<span class="fold-desc">跨站写保护与访问控制</span></summary>
+        <div class="set-body">
+          <div class="tog-row"><div class="desc"><b>跨站写保护</b><span>拦截其它网站用浏览器直接发来的写操作（如「全部取消」「清空记录」）。带 JSON 体的写操作由浏览器的 CORS 预检兜底，不受此项影响。通过飞牛 APP 外网中继访问时如果仍被误拦，可以关掉。</span></div><button class="switch" id="s-csrf" role="switch" aria-checked="false" aria-label="跨站写保护" onclick="toggleSwitch(this)"></button></div>
+          <div class="notice mt-3">本应用没有登录鉴权，访问控制交给飞牛 fnOS 自身的域名/账号体系。请只在可信局域网内使用；需要公网暴露时请在反代层加鉴权与 https。</div>
+        </div>
+      </details>
+
+      <details class="set-fold">
         <summary>数据与备份<span class="fold-desc">卸载重装、升级、换盘后接着用</span></summary>
         <div class="set-body">
           <div class="kv" id="backupStatus"></div>
@@ -1916,6 +1924,7 @@ async function loadSettings(){
     var win = parseWindow(s.download_window);
     $("s-dl-win-start").value = win.s; $("s-dl-win-end").value = win.e;
     sw("s-dl-auto", s.download_auto);
+    sw("s-csrf", s.csrf_protect);
     $("dlRootHint").style.color = "";
     $("dlRootHint").textContent = "仅显示应用已授权目录。需先在 飞牛「应用中心 → 大锤追更 → 应用设置 → 授权目录」添加，再重启应用。";
   } catch(e){ if (!(e && e.silent)) toast(e.message || "设置加载失败", "error"); }
@@ -1944,7 +1953,8 @@ async function saveSettings(){
     download_retries: parseInt($("s-dl-retries").value || "0", 10),
     download_retry_interval: parseInt($("s-dl-retry-int").value || "15", 10),
     download_window: win,
-    download_auto: isOn("s-dl-auto")
+    download_auto: isOn("s-dl-auto"),
+    csrf_protect: isOn("s-csrf")
   };
   var btn = $("saveSettingsBtn");
   if (btn){ btn.classList.add("loading"); btn.disabled = true; }

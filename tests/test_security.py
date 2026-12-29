@@ -27,56 +27,69 @@ def test_api_needs_no_login():
     assert c.post("/api/auth/login", json={"password": "x"}).status_code == 404
 
 
-def test_cross_site_write_rejected():
-    """只有能明确看出「来源是另一个主机」才拒绝。"""
+# 跨站写保护只作用于「浏览器能不经预检就跨站发出」的请求：没有请求体、没有 JSON 头的 POST。
+# 带 JSON 体的写操作浏览器必须先发 CORS 预检，本项目不返回 CORS 头，预检必然失败，
+# 所以它们本来就不可能被跨站发出——也不再查 Origin（否则会误伤飞牛 APP 的外网中继）。
+SIMPLE = "/api/logs/clear"          # 无请求体的 POST
+
+
+def test_cross_site_simple_post_rejected():
+    """无请求体的 POST（浏览器可跨站直发）来自另一个主机时要拦。"""
     c = _client()
-    assert c.put("/api/settings", json={"search_pages": 3},
-                 headers={"Origin": "http://evil.example"}).status_code == 403
-    assert c.put("/api/settings", json={"search_pages": 3},
-                 headers={"Origin": "http://testserver"}).status_code == 200
+    assert c.post(SIMPLE, headers={"Origin": "http://evil.example"}).status_code == 403
+    assert c.post(SIMPLE, headers={"Origin": "http://testserver"}).status_code == 200
+
+
+def test_json_writes_are_not_blocked_by_origin():
+    """带 JSON 体的写操作由 CORS 预检兜底，不再查 Origin——中继/网关场景不会被误伤。"""
+    c = _client()
+    r = c.put("/api/settings", json={"search_pages": 3}, headers={"Origin": "https://relay.example.com"})
+    assert r.status_code == 200
+    r2 = c.post("/api/watches", json={"title": "x", "target_dir": "/x"},
+                headers={"Origin": "https://relay.example.com"})
+    assert r2.status_code == 200
+
+
+def test_custom_header_makes_request_non_simple():
+    """带自定义头的请求会触发预检，同样不在保护范围内。"""
+    c = _client()
+    assert c.post(SIMPLE, headers={"Origin": "http://evil.example",
+                                   "X-Requested-With": "fetch"}).status_code == 200
 
 
 def test_gateway_and_proxy_shapes_allowed():
     """飞牛网关/中转/WebView 的常见形态不能被误判成跨站。"""
     c = _client()
-    put = lambda **h: c.put("/api/settings", json={"search_pages": 3}, headers=h).status_code  # noqa: E731
-    # 网关端口与后端端口不同：同主机，不算跨站
-    assert put(Origin="http://testserver:5666") == 200
-    # 反代改写了 Host：X-Forwarded-Host / Forwarded 才是真实主机
-    assert put(Origin="https://nas.example.com",
-               **{"X-Forwarded-Host": "nas.example.com"}) == 200
-    assert put(Origin="https://nas.example.com",
-               Forwarded='for=1.2.3.4;host="nas.example.com";proto=https') == 200
-    # WebView / 沙箱 iframe 发 Origin: null：无法判定，不拦
-    assert put(Origin="null") == 200
-    # 没有 Origin、只有 Sec-Fetch-Site：判不出来源主机，不拦
-    assert put(**{"Sec-Fetch-Site": "cross-site"}) == 200
+    post = lambda **h: c.post(SIMPLE, headers=h).status_code  # noqa: E731
+    assert post(Origin="http://testserver:5666") == 200
+    assert post(Origin="https://nas.example.com", **{"X-Forwarded-Host": "nas.example.com"}) == 200
+    assert post(Origin="https://nas.example.com",
+                Forwarded='for=1.2.3.4;host="nas.example.com";proto=https') == 200
+    assert post(Origin="null") == 200
+    assert post(**{"Sec-Fetch-Site": "cross-site"}) == 200
 
 
 def test_rejected_request_is_logged():
     """被拒的请求要留下可诊断的日志（Origin / Host / 路径）。"""
     c = _client()
-    c.put("/api/settings", json={"search_pages": 3}, headers={"Origin": "http://evil.example"})
+    c.post(SIMPLE, headers={"Origin": "http://evil.example"})
     rows = db.list_logs(limit=5)
     hit = [r for r in rows if r["title"] == "拒绝跨站写请求"]
-    assert hit and "evil.example" in hit[0]["detail"] and "/api/settings" in hit[0]["detail"]
+    assert hit and "evil.example" in hit[0]["detail"] and SIMPLE in hit[0]["detail"]
 
 
 def test_csrf_can_be_disabled(monkeypatch):
     monkeypatch.setattr(config, "CSRF_ENABLED", False)
     c = _client()
-    assert c.put("/api/settings", json={"search_pages": 3},
-                 headers={"Origin": "http://evil.example"}).status_code == 200
+    assert c.post(SIMPLE, headers={"Origin": "http://evil.example"}).status_code == 200
 
 
-def test_trusted_origin_allowed(monkeypatch):
-    """反代场景：显式信任的来源（域名:端口）放行写操作。"""
-    monkeypatch.setattr(config, "TRUSTED_ORIGINS", {"nas.example.com"})
+def test_csrf_can_be_disabled_from_settings():
+    """设置里关掉跨站写保护后放行（被中继误伤时的逃生舱）。"""
     c = _client()
-    assert c.put("/api/settings", json={"search_pages": 3},
-                 headers={"Origin": "https://nas.example.com"}).status_code == 200
-    assert c.put("/api/settings", json={"search_pages": 3},
-                 headers={"Origin": "https://evil.example"}).status_code == 403
+    assert c.post(SIMPLE, headers={"Origin": "http://evil.example"}).status_code == 403
+    c.put("/api/settings", json={"csrf_protect": False})
+    assert c.post(SIMPLE, headers={"Origin": "http://evil.example"}).status_code == 200
 
 
 def test_fs_check_does_not_probe_outside_roots(tmp_path, monkeypatch):
