@@ -1,8 +1,4 @@
-"""不依赖登录的安全防护：跨站写保护、路径探测收敛、响应头、数据文件权限。
-
-本项目没有登录鉴权（访问控制交给飞牛 fnOS 自身的域名/账号体系），
-所以这里测的都是「不需要登录也成立」的防护。
-"""
+"""安全防护：访问鉴权、跨站写保护、路径探测收敛、响应头、数据文件权限。"""
 import os
 import stat
 
@@ -10,21 +6,31 @@ from fastapi.testclient import TestClient
 
 from app import config, db
 from app.main import app
+from tests.conftest import login_client
 
 
 def _client() -> TestClient:
-    return TestClient(app)
+    """已登录的客户端：业务接口都要凭证。"""
+    return login_client(app)
 
 
-def test_api_needs_no_login():
-    """设计上就是开箱即用：接口不要求任何凭证。"""
-    c = _client()
-    assert c.get("/api/status").status_code == 200
-    assert c.get("/api/watches").status_code == 200
-    assert c.get("/api/settings").status_code == 200
-    # 登录鉴权由飞牛 fnOS 负责，本项目不提供任何登录接口
-    assert c.get("/api/auth/status").status_code == 404
-    assert c.post("/api/auth/login", json={"password": "x"}).status_code == 404
+def test_business_api_requires_login():
+    """飞牛应用中心审核要求：没有有效会话，业务接口一律 401。"""
+    c = TestClient(app)
+    for path in ("/api/status", "/api/watches", "/api/settings", "/api/logs",
+                 "/api/downloads", "/api/backup/status", "/api/runs"):
+        assert c.get(path).status_code == 401, path
+    for path, body in (("/api/watches", {"title": "x", "target_dir": "/x"}),
+                       ("/api/settings", {"search_pages": 3}),
+                       ("/api/logs/clear", None),
+                       ("/api/downloads/clear", None),
+                       ("/api/backup/run", None)):
+        r = c.post(path, json=body) if body is not None else c.post(path)
+        assert r.status_code == 401, path
+    # 免鉴权的只有首页、存活探针与鉴权自身
+    assert c.get("/").status_code == 200
+    assert c.get("/api/health").json() == {"ok": True}
+    assert c.get("/api/auth/status").json() == {"configured": False, "authenticated": False}
 
 
 # 跨站写保护只作用于「浏览器能不经预检就跨站发出」的请求：没有请求体、没有 JSON 头的 POST。

@@ -28,6 +28,19 @@ CREATE TABLE IF NOT EXISTS account (
     status TEXT NOT NULL DEFAULT 'unbound',
     status_message TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS auth (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    password_hash TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS sessions (
+    token_hash TEXT PRIMARY KEY,
+    created_at TEXT NOT NULL DEFAULT '',
+    last_seen_at TEXT NOT NULL DEFAULT '',
+    expires_at TEXT NOT NULL DEFAULT '',
+    ip TEXT NOT NULL DEFAULT '',
+    ua TEXT NOT NULL DEFAULT ''
+);
 CREATE TABLE IF NOT EXISTS watches (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     title TEXT NOT NULL,
@@ -168,6 +181,7 @@ def init_db() -> None:
     with connect() as conn:
         conn.executescript(SCHEMA)
         conn.execute("INSERT OR IGNORE INTO account (id) VALUES (1)")
+        conn.execute("INSERT OR IGNORE INTO auth (id) VALUES (1)")
         # 早期版本的库可能缺这几列，补齐
         cols = {r["name"] for r in conn.execute("PRAGMA table_info(watches)")}
         for col, ddl in {
@@ -292,6 +306,85 @@ def clear_account() -> None:
             "UPDATE account SET cookie = '', nickname = '', uid = '', bound_at = '', "
             "status = 'unbound', status_message = '' WHERE id = 1"
         )
+
+
+# ---------------------------------------------------------------- 访问鉴权
+
+def get_password_hash() -> str:
+    with connect() as conn:
+        row = conn.execute("SELECT password_hash FROM auth WHERE id = 1").fetchone()
+    return (row["password_hash"] if row else "") or ""
+
+
+def set_password_hash(password_hash: str) -> None:
+    with connect() as conn:
+        conn.execute("UPDATE auth SET password_hash = ?, updated_at = ? WHERE id = 1",
+                     (password_hash or "", now_iso()))
+
+
+def create_session(token_hash: str, ip: str = "", ua: str = "", ttl_seconds: int = 0) -> None:
+    ts = now_iso()
+    expires = (datetime.now(timezone.utc) + timedelta(seconds=max(60, int(ttl_seconds or 0)))).isoformat(
+        timespec="seconds")
+    with connect() as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO sessions (token_hash, created_at, last_seen_at, expires_at, ip, ua) "
+            "VALUES (?,?,?,?,?,?)",
+            (token_hash, ts, ts, expires, (ip or "")[:64], (ua or "")[:200]),
+        )
+
+
+def get_session(token_hash: str) -> dict | None:
+    if not token_hash:
+        return None
+    with connect() as conn:
+        row = conn.execute("SELECT * FROM sessions WHERE token_hash = ?", (token_hash,)).fetchone()
+    return dict(row) if row else None
+
+
+def touch_session(token_hash: str, ttl_seconds: int = 0) -> None:
+    """滑动过期：距上次活跃超过 60 秒才写库，避免每个请求都写。"""
+    row = get_session(token_hash)
+    if not row:
+        return
+    try:
+        last = datetime.fromisoformat(row["last_seen_at"])
+        if last.tzinfo is None:
+            last = last.replace(tzinfo=timezone.utc)
+    except (ValueError, TypeError):
+        last = datetime.now(timezone.utc) - timedelta(days=1)
+    now = datetime.now(timezone.utc)
+    if (now - last).total_seconds() < 60:
+        return
+    expires = (now + timedelta(seconds=max(60, int(ttl_seconds or 0)))).isoformat(timespec="seconds")
+    with connect() as conn:
+        conn.execute("UPDATE sessions SET last_seen_at = ?, expires_at = ? WHERE token_hash = ?",
+                     (now.isoformat(timespec="seconds"), expires, token_hash))
+
+
+def delete_session(token_hash: str) -> None:
+    with connect() as conn:
+        conn.execute("DELETE FROM sessions WHERE token_hash = ?", (token_hash,))
+
+
+def delete_sessions_except(keep_token_hash: str = "") -> int:
+    """改密码后把其它会话全部踢掉。"""
+    with connect() as conn:
+        cur = conn.execute("DELETE FROM sessions WHERE token_hash != ?", (keep_token_hash or "",))
+        return cur.rowcount
+
+
+def prune_sessions() -> int:
+    """清掉过期会话。"""
+    with connect() as conn:
+        cur = conn.execute("DELETE FROM sessions WHERE expires_at != '' AND expires_at < ?", (now_iso(),))
+        return cur.rowcount
+
+
+def count_sessions() -> int:
+    with connect() as conn:
+        row = conn.execute("SELECT COUNT(*) AS n FROM sessions").fetchone()
+    return int(row["n"])
 
 
 # ---------------------------------------------------------------- watches

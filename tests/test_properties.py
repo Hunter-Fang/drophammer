@@ -460,12 +460,12 @@ def test_download_window_is_exact(start, end, now):
 
 def test_cookie_never_leaks_into_logs_or_diagnostics():
     """Cookie 不能出现在日志、运行记录或诊断包里。"""
-    from fastapi.testclient import TestClient
+    from tests.conftest import login_client
     secret = "COOKIE-SECRET-abcdef123456"
     db.save_account(secret, "号", "u1")
     db.add_log("account", "info", "绑定", "账号：号")
     backup.run_backup()
-    c = TestClient(app)
+    c = login_client(app)
     diag = c.get("/api/diagnostics/export").text
     logs = json.dumps(db.list_logs(limit=200), ensure_ascii=False)
     assert secret not in diag and secret not in logs

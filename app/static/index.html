@@ -247,6 +247,12 @@ textarea{resize:vertical;min-height:78px;font-family:ui-monospace,Consolas,monos
 .modal-head .x:hover{background:var(--hover);color:var(--ink)}
 .modal-body{padding:var(--s-4) var(--s-6);overflow:auto;flex:1;min-height:0}
 .modal-foot{padding:var(--s-3) var(--s-6);border-top:1px solid var(--line-2);display:flex;gap:var(--s-3);justify-content:flex-end;align-items:center;flex:none}
+/* 登录 / 首次设置访问密码：整屏挡住主界面，未登录时看不到任何业务内容 */
+.authgate{position:fixed;inset:0;z-index:80;background:var(--paper);display:flex;align-items:center;justify-content:center;padding:var(--s-6);overflow:auto}
+.authcard{width:100%;max-width:380px;background:var(--surface);border:1px solid var(--line);border-radius:var(--r);box-shadow:var(--shadow-pop);padding:var(--s-6)}
+.authcard h2{margin:0 0 var(--s-1);font-size:var(--fs-17);font-weight:700}
+.authcard .field{margin-top:var(--s-3)}
+.authcard .btn{width:100%;margin-top:var(--s-4)}
 @media (max-width:640px){
   .mask{padding:0;align-items:stretch}
   .modal{max-width:none;max-height:none;min-height:100vh;border-radius:0;box-shadow:none}
@@ -374,6 +380,18 @@ footer.foot{color:var(--ink-3);font-size:var(--fs-12);text-align:center;margin-t
 </style>
 </head>
 <body>
+<!-- 未登录时整屏挡住：主界面不渲染、接口也不放行 -->
+<div class="authgate hidden" id="authGate" role="dialog" aria-modal="true" aria-labelledby="authTitle">
+  <div class="authcard">
+    <div class="brand mb-3"><svg class="mascot" data-mascot="idle"></svg><div><h1>大锤追更</h1><small>drophammer · 夸克网盘自动追新</small></div></div>
+    <h2 id="authTitle">登录</h2>
+    <p class="muted small" id="authHint"></p>
+    <div class="field"><label for="authPw">访问密码</label><input id="authPw" type="password" autocomplete="current-password" onkeydown="if(event.key==='Enter')submitAuth()"></div>
+    <div class="field hidden" id="authPw2Wrap"><label for="authPw2">再输入一次</label><input id="authPw2" type="password" autocomplete="new-password" onkeydown="if(event.key==='Enter')submitAuth()"></div>
+    <div class="notice err mt-3 hidden" id="authErr"></div>
+    <button class="btn primary" id="authBtn" onclick="submitAuth()">登录</button>
+  </div>
+</div>
 <header class="top">
   <div class="top-inner">
     <div class="brand"><svg class="mascot" data-mascot="idle"></svg><div><h1>大锤追更</h1><small>drophammer · 夸克网盘自动追新</small></div></div>
@@ -497,10 +515,19 @@ footer.foot{color:var(--ink-3);font-size:var(--fs-12);text-align:center;margin-t
       </details>
 
       <details class="set-fold">
-        <summary>安全<span class="fold-desc">跨站写保护与访问控制</span></summary>
+        <summary>安全<span class="fold-desc">访问密码、登录会话与跨站写保护</span></summary>
         <div class="set-body">
-          <div class="tog-row"><div class="desc"><b>跨站写保护</b><span>拦截其它网站用浏览器直接发来的写操作（如「全部取消」「清空记录」）。带 JSON 体的写操作由浏览器的 CORS 预检兜底，不受此项影响。通过飞牛 APP 外网中继访问时如果仍被误拦，可以关掉。</span></div><button class="switch" id="s-csrf" role="switch" aria-checked="false" aria-label="跨站写保护" onclick="toggleSwitch(this)"></button></div>
-          <div class="notice mt-3">本应用没有登录鉴权，访问控制交给飞牛 fnOS 自身的域名/账号体系。请只在可信局域网内使用；需要公网暴露时请在反代层加鉴权与 https。</div>
+          <div class="notice">所有业务接口都需要登录后才能访问（会话 14 天滑动过期，Cookie 为 HttpOnly）。改密码会把其它设备上的登录全部踢掉。</div>
+          <div class="g3 mt-3">
+            <div class="field"><label for="s-pw-current">当前密码</label><input id="s-pw-current" type="password" autocomplete="current-password"></div>
+            <div class="field"><label for="s-pw-new">新密码（至少 8 位）</label><input id="s-pw-new" type="password" autocomplete="new-password"></div>
+            <div class="field"><label for="s-pw-new2">再输入一次</label><input id="s-pw-new2" type="password" autocomplete="new-password"></div>
+          </div>
+          <div class="row-end mt-3">
+            <button class="btn" onclick="logout()">退出登录</button>
+            <button class="btn primary" id="pwBtn" onclick="changePassword()">修改访问密码</button>
+          </div>
+          <div class="tog-row mt-3"><div class="desc"><b>跨站写保护</b><span>拦截其它网站用浏览器直接发来的写操作（如「全部取消」「清空记录」）。带 JSON 体的写操作由浏览器的 CORS 预检兜底，不受此项影响。通过飞牛 APP 外网中继访问时如果仍被误拦，可以关掉。</span></div><button class="switch" id="s-csrf" role="switch" aria-checked="false" aria-label="跨站写保护" onclick="toggleSwitch(this)"></button></div>
         </div>
       </details>
 
@@ -761,6 +788,7 @@ var S = {
   dl: null, dlStats: {}, dlTimer: null, dlFilter: "all",
   fsPath: "",
   delId: null, resetId: null, deleting: false, resetting: false,
+  auth: { configured: false, mode: "login" }, authToken: "",
   logs: [], logCat: "", logLevel: "", logQ: "", logMeta: null, logTimer: null, logSearchTimer: null,
   statusTimer: null,
   // 弹窗栈（Esc 只关最上层）与确认弹窗回调
@@ -972,7 +1000,13 @@ async function api(path, opts){
   opts = opts || {};
   var o = { method: opts.method || "GET", headers: {}, credentials: "same-origin" };
   if (opts.body !== undefined){ o.headers["Content-Type"] = "application/json"; o.body = JSON.stringify(opts.body); }
+  // 令牌头：Cookie 被拦（跨站 iframe / 第三方 Cookie 禁用）时也能保持登录
+  var tok = S.authToken || "";
+  if (!tok){ try { tok = sessionStorage.getItem("dh_token") || ""; } catch(e){} }
+  if (tok) o.headers["X-Auth-Token"] = tok;
   var res = await fetch(path, o);
+  var fresh = res.headers.get("X-Auth-Token");
+  if (fresh){ S.authToken = fresh; try { sessionStorage.setItem("dh_token", fresh); } catch(e){} }
   var data = null; try { data = await res.json(); } catch(e){}
   if (!res.ok){
     var msg = data && data.detail;
@@ -980,6 +1014,8 @@ async function api(path, opts){
     if (msg && typeof msg === "object") msg = JSON.stringify(msg);
     var err = new Error(msg || (data && data.message) || ("请求失败 " + res.status));
     err.status = res.status;
+    // 会话失效：立刻回到登录界面（鉴权接口自身的 401 不算，那是密码错了）
+    if (res.status === 401 && path.indexOf("/api/auth/") !== 0){ S.auth.configured = true; showAuthGate(); }
     throw err;
   }
   return data;
@@ -2161,9 +2197,65 @@ document.addEventListener("keydown", function(e){
   });
 });
 
+/* ---------------- 访问鉴权 ---------------- */
+async function checkAuth(){
+  try { var st = await api("/api/auth/status"); S.auth.configured = !!st.configured; return !!st.authenticated; }
+  catch(e){ return false; }
+}
+function showAuthGate(){
+  S.auth.mode = S.auth.configured ? "login" : "setup";
+  $("authTitle").textContent = S.auth.mode === "setup" ? "设置访问密码" : "登录";
+  $("authHint").textContent = S.auth.mode === "setup"
+    ? "首次使用请先设置访问密码（至少 8 位）。设置后所有接口都要登录才能访问。"
+    : "请输入访问密码后继续。";
+  $("authPw2Wrap").classList.toggle("hidden", S.auth.mode !== "setup");
+  $("authBtn").textContent = S.auth.mode === "setup" ? "设置并登录" : "登录";
+  $("authErr").classList.add("hidden");
+  $("authPw").value = ""; $("authPw2").value = "";
+  $("authGate").classList.remove("hidden");
+  setTimeout(function(){ try { $("authPw").focus(); } catch(e){} }, 60);
+}
+function hideAuthGate(){ $("authGate").classList.add("hidden"); }
+async function submitAuth(){
+  var pw = $("authPw").value, pw2 = $("authPw2").value, errBox = $("authErr");
+  function fail(m){ errBox.textContent = m; errBox.classList.remove("hidden"); }
+  if (!pw){ fail("请输入访问密码"); return; }
+  if (S.auth.mode === "setup"){
+    if (pw.length < 8){ fail("访问密码至少 8 位"); return; }
+    if (pw !== pw2){ fail("两次输入的密码不一致"); return; }
+  }
+  var btn = $("authBtn"); btn.classList.add("loading"); btn.disabled = true;
+  try {
+    await api(S.auth.mode === "setup" ? "/api/auth/setup" : "/api/auth/login", { method: "POST", body: { password: pw } });
+    S.auth.configured = true;
+    hideAuthGate();
+    await startApp();
+  } catch(e){ fail(e.message || "登录失败"); }
+  finally { btn.classList.remove("loading"); btn.disabled = false; }
+}
+async function logout(){
+  try { await api("/api/auth/logout", { method: "POST" }); } catch(e){}
+  S.authToken = "";
+  try { sessionStorage.removeItem("dh_token"); } catch(e){}
+  S.auth.configured = true;
+  showAuthGate();
+}
+async function changePassword(){
+  var cur = $("s-pw-current").value, nw = $("s-pw-new").value, nw2 = $("s-pw-new2").value;
+  if (!cur || !nw){ toast("当前密码与新密码都要填", "error"); return; }
+  if (nw.length < 8){ toast("新密码至少 8 位", "error"); return; }
+  if (nw !== nw2){ toast("两次输入的新密码不一致", "error"); return; }
+  var btn = $("pwBtn"); if (btn){ btn.classList.add("loading"); btn.disabled = true; }
+  try {
+    var r = await api("/api/auth/password", { method: "POST", body: { current: cur, new: nw } });
+    $("s-pw-current").value = ""; $("s-pw-new").value = ""; $("s-pw-new2").value = "";
+    toast("密码已修改" + (r.kicked ? "，已踢掉 " + r.kicked + " 个其它登录" : ""), "ok");
+  } catch(e){ toast(e.message, "error"); }
+  finally { if (btn){ btn.classList.remove("loading"); btn.disabled = false; } }
+}
+
 /* ---------------- 启动 ---------------- */
-async function boot(){
-  hydrateIcons();
+async function startApp(){
   await refreshAll();
   MASCOT.mountAll();
   if (!S.statusTimer) S.statusTimer = setInterval(refreshStatus, 3500);
@@ -2174,7 +2266,13 @@ async function boot(){
     if (dlActiveCount() > 0) scheduleDlPoll();
   } catch(e){}
 }
-/* 启动：直接进主界面（访问控制交给飞牛 fnOS 自身） */
+async function boot(){
+  hydrateIcons();
+  MASCOT.mountAll();
+  // 先问鉴权状态：没登录就只显示登录界面，主界面与业务接口都不碰
+  if (await checkAuth()) await startApp();
+  else showAuthGate();
+}
 boot();
 </script>
 </body>

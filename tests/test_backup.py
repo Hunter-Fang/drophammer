@@ -4,7 +4,6 @@ import time
 from pathlib import Path
 
 import pytest
-from fastapi.testclient import TestClient
 
 from app import backup, db
 from app.main import app
@@ -106,7 +105,8 @@ def test_restore_keeps_rollback_snapshot():
 
 
 def test_backup_api():
-    c = TestClient(app)
+    from tests.conftest import login_client
+    c = login_client(app)
     _make_watch()
     assert c.post("/api/backup/run").json()["ok"] is True
     st = c.get("/api/backup/status").json()

@@ -22,7 +22,7 @@ from fastapi import BackgroundTasks, Body, FastAPI, HTTPException, Query, Reques
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
 
-from . import backup, config, db, douban, quark
+from . import auth, backup, config, db, douban, quark
 from .douban import DoubanError
 from .downloader import (
     DownloadError,
@@ -51,6 +51,7 @@ async def lifespan(app: FastAPI):
     db.init_db()
     # 全新安装（库是空的）时，自动接回最近一份有效备份 / 老版本留下的库
     backup.auto_restore_if_empty()
+    db.prune_sessions()
     downloader.start()
     if config.SCHEDULER_ENABLED:
         scheduler.start()
@@ -150,12 +151,150 @@ async def security_guard(request: Request, call_next):
             log.warning("拒绝跨站写请求：%s", detail)
             db.add_log("system", "warn", "拒绝跨站写请求", detail)
             return JSONResponse({"detail": "跨站请求被拒绝"}, status_code=403)
+    # 身份验证：除登录/初始化与首页外，所有接口都要有效会话（应用中心审核要求）
+    if not _is_public_path(request.url.path) and not _authenticated(request):
+        return JSONResponse({"detail": "需要登录", "need_auth": True}, status_code=401)
     response = await call_next(request)
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("Referrer-Policy", "same-origin")
     # 页面与接口都不许缓存：升级/改版后刷新一定拿到最新文件，不会出现「半新半旧」的界面
     response.headers["Cache-Control"] = "no-store"
     return response
+
+
+# ------------------------------------------------------------------ 访问鉴权
+
+SESSION_COOKIE = f"{config.APP_SLUG}_session"
+# 免鉴权路径：首页（登录界面）、健康检查、鉴权自身
+PUBLIC_PATHS = {"/", "/api/health", "/api/auth/status", "/api/auth/login", "/api/auth/setup"}
+
+
+def _is_public_path(path: str) -> bool:
+    return path in PUBLIC_PATHS or path.startswith("/static/")
+
+
+def _session_token(request: Request) -> str:
+    """浏览器用 HttpOnly Cookie；脚本/客户端可以用 X-Auth-Token 头。"""
+    return (request.cookies.get(SESSION_COOKIE) or request.headers.get("x-auth-token") or "").strip()
+
+
+def _authenticated(request: Request) -> bool:
+    token = _session_token(request)
+    if not token:
+        return False
+    digest = auth.token_digest(token)
+    row = db.get_session(digest)
+    if not row:
+        return False
+    if row.get("expires_at") and row["expires_at"] < db.now_iso():
+        db.delete_session(digest)
+        return False
+    db.touch_session(digest, auth.SESSION_TTL_SECONDS)
+    return True
+
+
+def _client_ip(request: Request) -> str:
+    """限速按真实对端 IP 算：X-Forwarded-For 可以伪造，不能拿来当限速键。"""
+    return (request.client.host if request.client else "") or "unknown"
+
+
+def _is_https(request: Request) -> bool:
+    if request.url.scheme == "https":
+        return True
+    return (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip().lower() == "https"
+
+
+def _issue_session(request: Request, response: Response) -> None:
+    token = auth.new_token()
+    db.create_session(auth.token_digest(token), ip=_client_ip(request),
+                      ua=request.headers.get("user-agent") or "",
+                      ttl_seconds=auth.SESSION_TTL_SECONDS)
+    response.set_cookie(
+        SESSION_COOKIE, token, max_age=auth.SESSION_TTL_SECONDS, path="/",
+        httponly=True, samesite="lax", secure=_is_https(request),
+    )
+    response.headers["X-Auth-Token"] = token      # 给脚本/客户端用
+    db.prune_sessions()
+
+
+def _clear_session(request: Request, response: Response) -> None:
+    token = _session_token(request)
+    if token:
+        db.delete_session(auth.token_digest(token))
+    response.delete_cookie(SESSION_COOKIE, path="/")
+
+
+class LoginIn(BaseModel):
+    password: str = ""
+
+
+class PasswordIn(BaseModel):
+    current: str = ""
+    new: str = ""
+
+
+@app.get("/api/auth/status")
+def auth_status(request: Request):
+    """登录界面用：只回「有没有设密码 / 当前是否已登录」，不带任何业务数据。"""
+    return {"configured": bool(db.get_password_hash()), "authenticated": _authenticated(request)}
+
+
+@app.post("/api/auth/setup")
+def auth_setup(body: LoginIn, request: Request, response: Response):
+    """首次使用设置访问密码。已设置过就拒绝——不能被用来改别人的密码。"""
+    if db.get_password_hash():
+        raise HTTPException(403, "访问密码已设置，请直接登录")
+    problem = auth.password_problem(body.password)
+    if problem:
+        raise HTTPException(400, problem)
+    db.set_password_hash(auth.hash_password(body.password))
+    _issue_session(request, response)
+    db.add_log("account", "success", "已设置访问密码", "首次初始化")
+    return {"ok": True}
+
+
+@app.post("/api/auth/login")
+def auth_login(body: LoginIn, request: Request, response: Response):
+    ip = _client_ip(request)
+    blocked = auth.login_blocked_for(ip)
+    if blocked:
+        raise HTTPException(429, f"登录失败次数过多，请 {blocked} 秒后再试（重启应用可立即解除）")
+    stored = db.get_password_hash()
+    if not stored:
+        raise HTTPException(400, "尚未设置访问密码，请先设置")
+    if not auth.verify_password(body.password, stored):
+        locked = auth.record_failure(ip)
+        db.add_log("account", "warn", "登录失败", f"来源 {ip}" + (f"，已锁定 {locked} 秒" if locked else ""))
+        if locked:
+            raise HTTPException(429, f"登录失败次数过多，请 {locked} 秒后再试（重启应用可立即解除）")
+        raise HTTPException(401, "访问密码不正确")
+    auth.clear_failures(ip)
+    _issue_session(request, response)
+    db.add_log("account", "info", "登录成功", f"来源 {ip}")
+    return {"ok": True}
+
+
+@app.post("/api/auth/logout")
+def auth_logout(request: Request, response: Response):
+    _clear_session(request, response)
+    return {"ok": True}
+
+
+@app.post("/api/auth/password")
+def auth_password(body: PasswordIn, request: Request, response: Response):
+    """改密码：要验旧密码；改完把其它会话全部踢掉。"""
+    stored = db.get_password_hash()
+    if not stored or not auth.verify_password(body.current, stored):
+        raise HTTPException(401, "当前密码不正确")
+    problem = auth.password_problem(body.new)
+    if problem:
+        raise HTTPException(400, problem)
+    db.set_password_hash(auth.hash_password(body.new))
+    keep = auth.token_digest(_session_token(request))
+    kicked = db.delete_sessions_except(keep)
+    _issue_session(request, response)
+    db.add_log("account", "warn", "访问密码已修改", f"已踢掉 {kicked} 个其它会话")
+    return {"ok": True, "kicked": kicked}
 
 
 # ------------------------------------------------------------------ 异常
@@ -315,7 +454,8 @@ def index():
 
 @app.get("/api/health")
 def health():
-    return {"ok": True, "version": config.APP_VERSION, "app": config.APP_NAME}
+    """免鉴权的存活探针：只回 ok，不泄露版本号等任何信息。"""
+    return {"ok": True}
 
 
 # ------------------------------------------------------------------ 状态

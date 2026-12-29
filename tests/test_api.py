@@ -1,12 +1,24 @@
 """API 层冒烟测试（不访问外网，巡检用假实现替代）。"""
 import time
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app import db
 from app.main import app, watcher
+from tests.conftest import TEST_PASSWORD
 
 client = TestClient(app)
+
+
+@pytest.fixture(autouse=True)
+def _authed():
+    """业务接口都要登录：每个用例先拿一个有效会话。"""
+    client.cookies.clear()
+    path = "/api/auth/login" if db.get_password_hash() else "/api/auth/setup"
+    assert client.post(path, json={"password": TEST_PASSWORD}).status_code == 200
+    yield
+    client.cookies.clear()
 
 
 WATCH = {

@@ -16,23 +16,40 @@ os.environ.setdefault("DROPHAMMER_DOUBAN_ENRICH", "0")
 
 import pytest  # noqa: E402
 
+from app import auth  # noqa: E402
 from app import db  # noqa: E402
 from app import downloader as _downloader  # noqa: E402
+
+TEST_PASSWORD = "test-password-123"
+
+
+def login_client(app):
+    """返回一个已登录的 TestClient（没设过密码就先初始化）。"""
+    from fastapi.testclient import TestClient
+
+    c = TestClient(app)
+    path = "/api/auth/login" if db.get_password_hash() else "/api/auth/setup"
+    r = c.post(path, json={"password": TEST_PASSWORD})
+    assert r.status_code == 200, r.text
+    return c
 
 
 @pytest.fixture(autouse=True)
 def clean_db():
     db.init_db()
     with db.connect() as conn:
-        for t in ("watches", "saved_items", "runs", "url_cache", "downloads", "logs"):
+        for t in ("watches", "saved_items", "runs", "url_cache", "downloads", "logs", "sessions"):
             conn.execute(f"DELETE FROM {t}")
         conn.execute("DELETE FROM settings")
+        conn.execute("UPDATE auth SET password_hash='', updated_at='' WHERE id=1")
         conn.execute(
             "UPDATE account SET cookie='', nickname='', uid='', bound_at='', last_check_at='', "
             "status='unbound', status_message='' WHERE id=1"
         )
     # 全局限速器是模块级状态：某个用例改了限速会污染后面的下载用例，必须复位
     _downloader._rate_gate.set_mbps(0)
+    # 登录限速同样是模块级状态
+    auth.reset_rate_limit()
     # 清库是绕过 db 的写接口做的，设置缓存与连接都要作废
     db.invalidate_caches()
     yield
