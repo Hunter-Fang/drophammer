@@ -566,12 +566,30 @@ def test_date_units_roundtrip(y, mo, d, part):
         assert pretty_unit(unit)
 
 
-def test_halves_never_collapse_into_one():
-    """同一期的上/下是两个文件，必须是两个单元——否则规划器只会转存其中一半。"""
+def test_same_content_across_shares_collapses_to_one_unit():
+    """同一内容在不同分享里命名不同（20261226(上) / 2026.12.26-第1期上）必须落到同一个单元。
+
+    防的 bug：只认集号时它们被算成「第1集（上）」和「12月26日（上）」两套，重复转存。
+    """
     from app.episode import media_unit, parse_media
-    units = [media_unit("tv", parse_media(n, 1)) for n in
-             ("20261226(上).mp4", "20261226(下).mp4", "2026.12.26_第1期上.mp4", "2026.12.26_第1期下.mp4")]
-    assert len(set(units)) == 4, units
+    names = ("20261226(上).mp4", "2026.12.26-第1期上.mp4", "2026.12.26_第1期上_4K.mp4")
+    assert {media_unit("tv", parse_media(n, 1)) for n in names} == {"D20261226-上"}
+    # 上/下 仍是两个单元，不会只存一半
+    assert media_unit("tv", parse_media("20261226(下).mp4", 1)) == "D20261226-下"
+
+
+def test_strong_episode_keeps_priority_over_date():
+    """剧集的正式编号（SxxEyy / 第N集）不受日期影响——文件名带发布日期也不会被日期劫持。"""
+    from app.episode import media_unit, parse_media
+    for name in ("剧名.S01E05.2026.12.26.mkv", "第5集.2026.12.26.mkv", "EP05.2026.12.26.mkv"):
+        assert media_unit("tv", parse_media(name, 1)) == "S01E05", name
+
+
+def test_bracket_suffix_is_not_an_episode():
+    """结尾的括号数字是重复文件后缀（集结篇(1)），有日期时按日期归并，不另算一集。"""
+    from app.episode import media_unit, parse_media
+    assert media_unit("tv", parse_media("2026.12.24-集结篇(1).mp4", 1)) == "D20261224"
+    assert media_unit("tv", parse_media("2026.12.24-集结篇.mp4", 1)) == "D20261224"
 
 
 def test_planner_keeps_date_units_and_skips_existing():

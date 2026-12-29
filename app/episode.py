@@ -107,8 +107,13 @@ def _valid_ep(n: int) -> bool:
     return 1 <= n <= 2000
 
 
-def _ep_from_basename(name: str) -> int | None:
-    """从文件名（不含扩展名）解析集号。"""
+def _ep_with_src(name: str) -> tuple[int | None, str | None]:
+    """从文件名解析集号，并说明它来自哪种写法。
+
+    强：SxxEyy / EPxx / 第N集（剧集的正式编号）
+    弱：第N期（综艺的「期」）、括号数字后缀（重复文件如 集结篇(1)）、裸数字开头
+    ——同一个内容在不同分享里命名不一时，弱来源不可靠，有日期时应当让位给日期。
+    """
     stem = name
     if "." in stem:
         stem = stem.rsplit(".", 1)[0]
@@ -116,17 +121,17 @@ def _ep_from_basename(name: str) -> int | None:
 
     m = _RE_SXXEYY.search(up)
     if m and _valid_ep(int(m.group(2))):
-        return int(m.group(2))
+        return int(m.group(2)), "sxxeyy"
 
     m = _RE_EP.search(up)
     if m and _valid_ep(int(m.group(1))):
-        return int(m.group(1))
+        return int(m.group(1)), "ep"
 
     m = _RE_CN_EP.search(stem)
     if m:
         n = cn_to_int(m.group(1))
         if n is not None and _valid_ep(n):
-            return n
+            return n, ("cn_qi" if m.group(0).rstrip()[-1] in "期" else "cn_ji")
 
     # 纯数字或 "09.4K..." / "11素秋（五）" 这类以集号开头的文件名
     m = _RE_LEAD_NUM.match(stem)
@@ -137,14 +142,19 @@ def _ep_from_basename(name: str) -> int | None:
         if head not in _BAD_BEFORE_LEAD and not rest_up.startswith(_BAD_AFTER_NUM):
             n = int(head)
             if _valid_ep(n):
-                return n
+                return n, "lead"
 
-    # 形如 [06].mkv / (12).mp4
+    # 形如 [06].mkv / (12).mp4；紧贴结尾的括号数字是重复文件后缀（集结篇(1)），不可靠
     for m in _RE_BRACKET_NUM.finditer(stem):
         n = int(m.group(1))
         if _valid_ep(n):
-            return n
-    return None
+            return n, ("bracket_suffix" if m.end() >= len(stem) else "bracket")
+    return None, None
+
+
+def _ep_from_basename(name: str) -> int | None:
+    """从文件名（不含扩展名）解析集号。"""
+    return _ep_with_src(name)[0]
 
 
 def _season_from_text(text: str) -> int | None:
@@ -272,6 +282,7 @@ class MediaInfo:
     is_archive: bool
     date: str | None = None          # 日期单元（综艺/日更）
     part: str | None = None          # 上/下/中
+    episode_src: str | None = None  # 集号来源：sxxeyy/ep/cn_ji（强）、cn_qi/bracket_suffix/lead（弱）
 
 
 def parse_media(path: str, default_season: int = 1) -> MediaInfo:
@@ -282,25 +293,28 @@ def parse_media(path: str, default_season: int = 1) -> MediaInfo:
     season = None
     episode = None
 
+    episode_src: str | None = None
     m = _RE_SXXEYY.search(up_name)
     if m:
         season = int(m.group(1))
         if _valid_ep(int(m.group(2))):
             episode = int(m.group(2))
+            episode_src = "sxxeyy"
 
     if episode is None:
-        episode = _ep_from_basename(name)
+        episode, episode_src = _ep_with_src(name)
 
     if season is None:
         season = _season_from_text(path)
     if episode is None and parent:
         # 有的分享用目录名标集号：EP01/xxx.mkv
-        episode = _ep_from_basename(basename(parent))
+        episode, episode_src = _ep_with_src(basename(parent))
         if episode is None:
             m = _RE_SXXEYY.search(parent.upper())
             if m and _valid_ep(int(m.group(2))):
                 episode = int(m.group(2))
                 season = season or int(m.group(1))
+                episode_src = "sxxeyy"
 
     if episode is None:
         season = None
@@ -315,8 +329,10 @@ def parse_media(path: str, default_season: int = 1) -> MediaInfo:
         quality_text=quality_label(quality_path),
         is_video=ext_of(name) in VIDEO_EXTS,
         is_archive=ext_of(name) in ARCHIVE_EXTS,
-        date=date_from_text(path) if episode is None else None,
-        part=part_from_text(path),
+        # 日期与分集只看文件名：目录名里的日期（比如按日期归档的文件夹）不该劫持集号
+        date=date_from_text(name),
+        part=part_from_text(name),
+        episode_src=episode_src,
     )
 
 
@@ -337,6 +353,12 @@ def media_unit(kind: str, mi: MediaInfo) -> str | None:
     if kind == "movie":
         return "MOVIE"
     suffix = f"-{mi.part}" if mi.part else ""
+    # 弱来源的集号（综艺的「第N期」、重复文件后缀、裸数字）在有日期时让位给日期：
+    # 同一个内容在不同分享里常被命名成「2026.12.26-第1期上」和「20261226(上)」，
+    # 只认集号会把它们当成两集，重复转存。
+    weak = mi.episode_src in ("cn_qi", "bracket_suffix", "lead")
+    if mi.date and (mi.episode is None or weak):
+        return f"D{mi.date}{suffix}"
     if mi.episode is not None:
         return f"S{int(mi.season or 1):02d}E{int(mi.episode):02d}{suffix}"
     if mi.date:
