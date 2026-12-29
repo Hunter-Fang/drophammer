@@ -10,7 +10,7 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 APP_NAME = "DropHammer"          # 英文名
 APP_TITLE = "大锤追更"            # 中文名
 APP_SLUG = "drophammer"          # 机器标识（fnOS appname / 日志文件名 / Cookie 名）
-APP_VERSION = "1.1.3"
+APP_VERSION = "1.1.4"
 
 
 def env(name: str, default: str = "") -> str:
@@ -52,6 +52,9 @@ SCHEDULER_ENABLED = env("SCHEDULER", "1") != "0"
 # 反代场景：浏览器看到的域名与后端 Host 头不一致时，写操作的 Origin 校验会误杀。
 # 把对外访问的「域名:端口」列进来（逗号分隔），这些来源的写操作直接放行。
 TRUSTED_ORIGINS = {o.strip().lower() for o in env("TRUSTED_ORIGINS", "").split(",") if o.strip()}
+# 跨站写保护开关：本项目没有登录鉴权（访问控制交给飞牛 fnOS），它只是纵深防御，
+# 判不出来源时一律放行；实在碍事可以 DROPHAMMER_CSRF=0 关掉。
+CSRF_ENABLED = env("CSRF", "1") != "0"
 
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "

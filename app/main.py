@@ -63,25 +63,67 @@ app = FastAPI(title=f"{config.APP_TITLE} · {config.APP_NAME}", version=config.A
 
 # ------------------------------------------------------------------ 安全中间件
 
+def _host_only(netloc: str) -> str:
+    """取主机名、丢掉端口（IPv6 保留方括号）。"""
+    n = (netloc or "").strip().lower()
+    if not n:
+        return ""
+    if n.startswith("["):
+        end = n.find("]")
+        return n[: end + 1] if end > 0 else n
+    return n.split(":", 1)[0]
+
+
+def _request_hosts(request: Request) -> set[str]:
+    """后端能看到的本机主机名：Host、X-Forwarded-Host、Forwarded: host=。"""
+    hosts = {_host_only(request.headers.get("host") or "")}
+    for h in (request.headers.get("x-forwarded-host") or "").split(","):
+        hosts.add(_host_only(h))
+    for part in (request.headers.get("forwarded") or "").split(";"):
+        p = part.strip()
+        if p.lower().startswith("host="):
+            hosts.add(_host_only(p.split("=", 1)[1].strip().strip('"')))
+    hosts.discard("")
+    return hosts
+
+
 def _same_origin(origin: str, request: Request) -> bool:
+    """Origin 能不能算同源；判不出来时按放行处理。
+
+    只在「能明确看出是另一个主机」时才拒绝：
+    - 比主机名、忽略端口：飞牛网关/中转常把请求转到应用端口，端口不同不算跨站；
+    - 认 X-Forwarded-Host / Forwarded：反代改写 Host 时以它们为准；
+    - Origin 为 null、无法解析、或后端看不到 Host：无法判定，不拦。
+    """
     try:
-        host = (request.headers.get("host") or "").lower()
-        netloc = (urlparse(origin).netloc or "").lower()
-        if netloc and netloc in config.TRUSTED_ORIGINS:
-            return True          # 反代场景显式信任的来源
-        return bool(host) and netloc == host
+        parsed = urlparse(origin)
     except Exception:  # noqa: BLE001
-        return False
+        return True
+    netloc = (parsed.netloc or "").strip().lower()
+    if not netloc:                       # Origin: null / file:// 等
+        return True
+    o_host = _host_only(netloc)
+    if netloc in config.TRUSTED_ORIGINS or o_host in {_host_only(t) for t in config.TRUSTED_ORIGINS}:
+        return True                       # 显式信任的来源
+    hosts = _request_hosts(request)
+    if not hosts:
+        return True
+    return o_host in hosts
 
 
 @app.middleware("http")
 async def security_guard(request: Request, call_next):
-    if request.method in ("POST", "PUT", "PATCH", "DELETE"):
-        # 跨站请求防护：带 Origin 的写操作必须同源；Sec-Fetch-Site 明确声明跨站的一律拒绝
+    if request.method in ("POST", "PUT", "PATCH", "DELETE") and config.CSRF_ENABLED:
+        # 跨站写保护：只有能明确判定「来源是另一个主机」才拒绝（详见 _same_origin）。
+        # 不再单独拿 Sec-Fetch-Site 判罪——网关/中转/WebView 场景下它经常与后端视角不一致。
         origin = request.headers.get("origin") or ""
         if origin and not _same_origin(origin, request):
-            return JSONResponse({"detail": "跨站请求被拒绝"}, status_code=403)
-        if (request.headers.get("sec-fetch-site") or "").lower() == "cross-site":
+            detail = (f"Origin={origin} Host={request.headers.get('host', '')} "
+                      f"X-Forwarded-Host={request.headers.get('x-forwarded-host', '')} "
+                      f"Sec-Fetch-Site={request.headers.get('sec-fetch-site', '')} "
+                      f"path={request.url.path}")
+            log.warning("拒绝跨站写请求：%s", detail)
+            db.add_log("system", "warn", "拒绝跨站写请求", detail)
             return JSONResponse({"detail": "跨站请求被拒绝"}, status_code=403)
     response = await call_next(request)
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
