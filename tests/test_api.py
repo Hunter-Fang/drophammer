@@ -164,3 +164,41 @@ def test_unbound_quark_endpoints():
     assert client.get("/api/quark/dirs?path=/").status_code == 400
     assert client.post("/api/quark/mkdir", json={"path": "/a/b"}).status_code == 400
     assert client.post("/api/quark/cookie", json={"cookie": "short"}).status_code == 400
+
+
+def test_watch_carries_douban_aliases_and_episodes():
+    """别名/集数/时长要能随追更存下来：候选相关性、体积与集数门槛都靠它们。"""
+    w = client.post("/api/watches", json=WATCH | {
+        "aliases": "礼物，Gift", "expected_episodes": 12, "duration_minutes": 65,
+    }).json()
+    assert w["aliases"] == "礼物，Gift"
+    assert w["expected_episodes"] == 12
+    assert w["duration_minutes"] == 65
+    # 越界值被夹到合法范围
+    upd = client.put(f"/api/watches/{w['id']}", json={"expected_episodes": 99999}).json()
+    assert upd["expected_episodes"] == 5000
+    client.delete(f"/api/watches/{w['id']}?scope=record")
+
+
+def test_reset_keeps_watch_but_clears_progress():
+    """误转存后重置：追更配置留着，已转存/已下载记录清空。"""
+    w = client.post("/api/watches", json=WATCH).json()
+    wid = w["id"]
+    db.upsert_saved_item(wid, "S01E01", 1, 1, "1.mp4", "https://pan.quark.cn/s/x", "同名短剧", 0, 8_000_000)
+    db.upsert_saved_item(wid, "S01E02", 1, 2, "2.mp4", "https://pan.quark.cn/s/x", "同名短剧", 0, 9_000_000)
+    db.upsert_download(wid, "S01E01", "1.mp4", "f1", 8_000_000, "/tmp/1.mp4")
+    assert len(db.list_saved_items(wid)) == 2
+    assert len(db.list_downloads(watch_id=wid)) == 1
+
+    r = client.post(f"/api/watches/{wid}/reset?scope=record")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["ok"] and body["saved_items"] == 2 and body["downloads"] == 1
+    # 追更还在，配置没动；记录清空
+    still = client.get(f"/api/watches/{wid}").json()
+    assert still["title"] == WATCH["title"] and still["target_dir"] == "/影视/剧集/新聊斋 (2026)"
+    assert still["saved_items"] == []
+    assert db.list_downloads(watch_id=wid) == []
+    # 非法 scope
+    assert client.post(f"/api/watches/{wid}/reset?scope=bogus").status_code == 400
+    client.delete(f"/api/watches/{wid}?scope=record")

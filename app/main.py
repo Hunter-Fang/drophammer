@@ -204,6 +204,9 @@ class WatchIn(BaseModel):
     kind: str = "tv"
     season: int = 1
     keywords: str = ""
+    aliases: str = ""
+    expected_episodes: int = 0
+    duration_minutes: int = 0
     target_dir: str = ""
     include_words: str = ""
     exclude_words: str = ""
@@ -224,6 +227,9 @@ class WatchPatch(BaseModel):
     kind: str | None = None
     season: int | None = None
     keywords: str | None = None
+    aliases: str | None = None
+    expected_episodes: int | None = None
+    duration_minutes: int | None = None
     target_dir: str | None = None
     include_words: str | None = None
     exclude_words: str | None = None
@@ -294,6 +300,9 @@ def _validate_watch_payload(data: dict) -> dict:
         data["max_candidates"] = max(1, min(10, int(data["max_candidates"])))
     if "max_saves_per_run" in data and data["max_saves_per_run"] is not None:
         data["max_saves_per_run"] = max(0, min(200, int(data["max_saves_per_run"])))
+    for f in ("expected_episodes", "duration_minutes"):
+        if data.get(f) is not None:
+            data[f] = max(0, min(5000, int(data[f] or 0)))
     return data
 
 
@@ -479,6 +488,57 @@ def watch_update(watch_id: int, body: WatchPatch):
     return _decorate_watch(w)  # type: ignore[arg-type]
 
 
+def _delete_quark_dir(w: dict, notes: list[str]) -> bool:
+    """删除夸克云盘里这个追更的整个目录。返回目录是否真的被删掉。"""
+    acct = db.get_account(include_cookie=True)
+    if not acct.get("cookie") or not acct.get("bound"):
+        notes.append("未绑定夸克网盘，跳过删除云盘")
+        return False
+    target = (w.get("target_dir") or "").strip()
+    if not target:
+        notes.append("该追更没有设置云盘目录，跳过")
+        return False
+    try:
+        client = QuarkClient(acct["cookie"])
+        fid = client.resolve_dir(target) or ""
+        if not fid:
+            notes.append(f"云盘目录不存在（已跳过）：{target}")
+            return False
+        task_id = client.delete_files([fid])
+        if task_id:
+            client.query_task(task_id)
+        notes.append(f"已删除云盘目录：{target}")
+        db.add_log("download", "info", f"已删除云盘目录：{w['title']}", target)
+        return True
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(400, f"删除云盘目录失败：{e}") from e
+
+
+def _delete_local_dir(w: dict, settings: dict, notes: list[str]) -> bool:
+    """删除 NAS 本地这个追更的剧集目录（只允许删下载根目录下的子目录）。"""
+    root = (settings.get("download_root") or "").strip()
+    ldir = local_dir_for_watch(w, settings) or ""
+    if not root or not ldir:
+        notes.append("未设置本地下载目录，跳过删除 NAS 本地")
+        return False
+    try:
+        rr, ld = os.path.realpath(root), os.path.realpath(ldir)
+        if ld == rr or not ld.startswith(rr.rstrip("/\\") + os.sep):
+            notes.append("本地目录不是下载根目录下的剧集子目录，已跳过（保护性限制）")
+            return False
+        if not os.path.isdir(ldir):
+            notes.append(f"NAS 本地目录不存在（已跳过）：{ldir}")
+            return False
+        shutil.rmtree(ldir)
+        notes.append(f"已删除 NAS 本地目录：{ldir}")
+        db.add_log("download", "info", f"已删除本地目录：{w['title']}", ldir)
+        return True
+    except HTTPException:
+        raise
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(400, f"删除 NAS 本地目录失败：{e}") from e
+
+
 @app.delete("/api/watches/{watch_id}")
 def watch_delete(watch_id: int, scope: str = "record"):
     """scope: record 只删记录 | quark 仅删夸克云盘目录 | local 仅删 NAS 本地目录 | all 删云盘+本地"""
@@ -491,46 +551,9 @@ def watch_delete(watch_id: int, scope: str = "record"):
     settings = db.get_settings()
 
     if scope in ("quark", "all"):
-        acct = db.get_account(include_cookie=True)
-        if not acct.get("cookie") or not acct.get("bound"):
-            notes.append("未绑定夸克网盘，跳过删除云盘")
-        else:
-            target = (w.get("target_dir") or "").strip()
-            if not target:
-                notes.append("该追更没有设置云盘目录，跳过")
-            else:
-                try:
-                    client = QuarkClient(acct["cookie"])
-                    fid = client.resolve_dir(target) or ""
-                    if not fid:
-                        notes.append(f"云盘目录不存在（已跳过）：{target}")
-                    else:
-                        task_id = client.delete_files([fid])
-                        if task_id:
-                            client.query_task(task_id)
-                        notes.append(f"已删除云盘目录：{target}")
-                        db.add_log("download", "info", f"已删除云盘目录：{w['title']}", target)
-                except Exception as e:  # noqa: BLE001
-                    raise HTTPException(400, f"删除云盘目录失败：{e}") from e
-
+        _delete_quark_dir(w, notes)
     if scope in ("local", "all"):
-        root = (settings.get("download_root") or "").strip()
-        ldir = local_dir_for_watch(w, settings) or ""
-        if not root or not ldir:
-            notes.append("未设置本地下载目录，跳过删除 NAS 本地")
-        else:
-            try:
-                rr, ld = os.path.realpath(root), os.path.realpath(ldir)
-                if ld == rr or not ld.startswith(rr.rstrip("/\\") + os.sep):
-                    notes.append("本地目录不是下载根目录下的剧集子目录，已跳过（保护性限制）")
-                elif not os.path.isdir(ldir):
-                    notes.append(f"NAS 本地目录不存在（已跳过）：{ldir}")
-                else:
-                    shutil.rmtree(ldir)
-                    notes.append(f"已删除 NAS 本地目录：{ldir}")
-                    db.add_log("download", "info", f"已删除本地目录：{w['title']}", ldir)
-            except Exception as e:  # noqa: BLE001
-                raise HTTPException(400, f"删除 NAS 本地目录失败：{e}") from e
+        _delete_local_dir(w, settings, notes)
 
     db.delete_watch(watch_id)
     with db.connect() as conn:
@@ -538,6 +561,44 @@ def watch_delete(watch_id: int, scope: str = "record"):
     db.add_log("system", "info", f"追更已删除：{w['title']}",
                f"范围={scope}" + ("；" + "；".join(notes) if notes else ""))
     return {"ok": True, "scope": scope, "notes": notes}
+
+
+@app.post("/api/watches/{watch_id}/reset")
+def watch_reset(watch_id: int, scope: str = "record"):
+    """重置追更：清空「已转存记录 + 下载记录」，可选连云盘/本地文件一起删，**保留追更配置**。
+
+    误转存（比如抓到同名短剧）之后用它把这条追更恢复成全新状态重新比对。
+    scope: record 只清记录 | quark 记录+云盘 | local 记录+本地 | all 记录+云盘+本地
+    """
+    w = db.get_watch(watch_id)
+    if not w:
+        raise HTTPException(404, "追更不存在")
+    if scope not in ("record", "quark", "local", "all"):
+        raise HTTPException(400, "scope 只能是 record / quark / local / all")
+    if watcher.is_busy():
+        raise HTTPException(409, "有巡检正在运行，等它跑完再重置")
+    notes: list[str] = []
+    settings = db.get_settings()
+
+    # 先停掉这个追更还在排队/下载中的任务，否则它们会继续往本地写文件
+    canceled = 0
+    for row in db.list_downloads(watch_id=watch_id, limit=2000):
+        if row["status"] in ("queued", "downloading") and downloader.cancel(row["id"]):
+            canceled += 1
+    if canceled:
+        notes.append(f"已取消 {canceled} 个未完成的下载任务")
+
+    quark_deleted = False
+    if scope in ("quark", "all"):
+        quark_deleted = _delete_quark_dir(w, notes)
+    if scope in ("local", "all"):
+        _delete_local_dir(w, settings, notes)
+
+    cleared = db.reset_watch_progress(watch_id, clear_target_fid=quark_deleted)
+    notes.append(f"已清空转存记录 {cleared['saved_items']} 条、下载记录 {cleared['downloads']} 条")
+    db.add_log("system", "warn", f"追更已重置：{w['title']}",
+               f"范围={scope}" + ("；" + "；".join(notes) if notes else ""))
+    return {"ok": True, "scope": scope, "notes": notes, **cleared}
 
 
 # ------------------------------------------------------------------ 封面

@@ -13,8 +13,8 @@ from __future__ import annotations
 import re
 import threading
 
-from . import db
-from .episode import parse_title_progress, year_matches
+from . import config, db, douban
+from .episode import parse_title_progress, title_matches_subject, year_matches
 from .planner import (
     Candidate,
     Existing,
@@ -23,6 +23,11 @@ from .planner import (
 )
 from .quark import QuarkApiError, QuarkClient, parse_share_url
 from .sources import get_source
+
+_MB = 1024 * 1024
+# 单集体积下限的参考码率：低于 150 kbps 的「剧集」基本是短剧/引流片段/样片。
+_MIN_BITRATE_BPS = 150_000
+_DEFAULT_MIN_BYTES = {"movie": 200 * _MB, "tv": 20 * _MB}
 
 
 class BusyError(Exception):
@@ -35,6 +40,16 @@ class WatchNotFound(Exception):
 
 def _split_words(text: str) -> list[str]:
     return [w.strip() for w in re.split(r"[,，;；\n、]+", text or "") if w.strip()]
+
+
+def min_file_bytes(kind: str, duration_minutes: int) -> int:
+    """单文件体积下限：按豆瓣单集时长 × 150 kbps 换算；没有时长时用保守默认值。
+
+    65 分钟的剧集下限约 73 MB —— 5~17 MB 的「剧集」是短剧，不是我们要的剧。
+    """
+    if duration_minutes and duration_minutes > 0:
+        return int(duration_minutes * 60 * _MIN_BITRATE_BPS / 8)
+    return _DEFAULT_MIN_BYTES.get(kind, 20 * _MB)
 
 
 def _norm(s: str) -> str:
@@ -121,9 +136,37 @@ class Watcher:
             self.active_watch_id = None
         return db.get_run(run_id) or {"id": run_id, "status": "error", "detail": detail}
 
+    def _enrich_from_douban(self, watch: dict) -> dict:
+        """按豆瓣 ID 补齐「别名 / 集数 / 单集时长」——老追更没有这些字段时现取一次并写回。
+
+        只在三项都缺时请求一次；失败不影响巡检（退回只用片名匹配、不设体积/集数门槛）。
+        """
+        sid = (watch.get("douban_id") or "").strip()
+        if not sid or watch.get("aliases") or watch.get("expected_episodes") or watch.get("duration_minutes"):
+            return watch
+        if config.env("DOUBAN_ENRICH", "1") == "0":
+            return watch
+        try:
+            info = douban.lookup(sid)
+        except Exception:  # noqa: BLE001
+            return watch
+        patch = {
+            "aliases": "，".join(info.get("aliases") or []),
+            "expected_episodes": int(info.get("episodes_count") or 0),
+            "duration_minutes": int(info.get("duration_minutes") or 0),
+        }
+        if not any(patch.values()):
+            return watch
+        try:
+            fresh = db.update_watch(int(watch["id"]), patch)
+        except Exception:  # noqa: BLE001
+            return {**watch, **patch}
+        return fresh or {**watch, **patch}
+
     def _do_run(self, watch: dict, settings: dict, detail: dict, dry_run: bool) -> dict:
         source = get_source()
         errors: list[str] = detail["errors"]
+        watch = self._enrich_from_douban(watch)
 
         # ---------- 账号状态
         acct = db.get_account(include_cookie=True)
@@ -179,14 +222,20 @@ class Watcher:
         include_words = _split_words(watch["include_words"])
         year = watch["year"] or ""
         year_strict = bool(settings.get("year_strict", True))
-        kw_norm = [_norm(k) for k in keywords]
+        # 相关性：标题主干必须就是这部剧（片名 + 豆瓣别名/原名 + 用户自定义关键词）。
+        # 只做子串包含会把「天赋」匹配到「词条神祇天赋无上限」「窥见众人天赋我桃李满天下」。
+        subject_names = [watch["title"], *_split_words(watch.get("aliases") or ""), *keywords]
 
         filtered = []
         excluded = 0
+        off_topic = 0
+        off_topic_samples: list[str] = []
         for it in all_items:
             t_norm = _norm(it.title)
-            if kw_norm and not any(k in t_norm for k in kw_norm):
-                excluded += 1
+            if not title_matches_subject(it.title, subject_names):
+                off_topic += 1
+                if len(off_topic_samples) < 8:
+                    off_topic_samples.append(it.title)
                 continue
             if exclude_words and any(_norm(w) in t_norm for w in exclude_words):
                 excluded += 1
@@ -200,8 +249,15 @@ class Watcher:
             filtered.append(it)
         detail["search"]["filtered_count"] = len(filtered)
         detail["search"]["excluded_count"] = excluded
+        detail["search"]["off_topic_count"] = off_topic
+        detail["search"]["off_topic_samples"] = off_topic_samples
+        detail["search"]["subject_names"] = subject_names
 
         if not filtered:
+            if off_topic and not excluded:
+                return {"status": "empty",
+                        "message": f"搜到 {len(all_items)} 条，但标题都不是《{watch['title']}》"
+                                   "（同名短剧/无关剧集已被排除）"}
             return {"status": "empty", "message": "候选都被过滤掉了（关键词/年份/排除词），检查一下追更设置"}
 
         ranked = sorted(
@@ -305,6 +361,8 @@ class Watcher:
             existing=existing,
             max_candidates=int(watch["max_candidates"] or 4),
             max_saves=int(watch["max_saves_per_run"] or 0),
+            expected_episodes=int(watch.get("expected_episodes") or 0),
+            min_file_bytes=min_file_bytes(plan_kind, int(watch.get("duration_minutes") or 0)),
         )
         plan_dict = plan.to_dict()
         detail["plan"] = plan_dict

@@ -36,6 +36,9 @@ CREATE TABLE IF NOT EXISTS watches (
     kind TEXT NOT NULL DEFAULT 'tv',
     season INTEGER NOT NULL DEFAULT 1,
     keywords TEXT NOT NULL DEFAULT '',
+    aliases TEXT NOT NULL DEFAULT '',
+    expected_episodes INTEGER NOT NULL DEFAULT 0,
+    duration_minutes INTEGER NOT NULL DEFAULT 0,
     cover_url TEXT NOT NULL DEFAULT '',
     target_dir TEXT NOT NULL DEFAULT '',
     target_fid TEXT NOT NULL DEFAULT '',
@@ -172,6 +175,9 @@ def init_db() -> None:
             "allow_archive": "INTEGER NOT NULL DEFAULT 0",
             "season": "INTEGER NOT NULL DEFAULT 1",
             "cover_url": "TEXT NOT NULL DEFAULT ''",
+            "aliases": "TEXT NOT NULL DEFAULT ''",
+            "expected_episodes": "INTEGER NOT NULL DEFAULT 0",
+            "duration_minutes": "INTEGER NOT NULL DEFAULT 0",
         }.items():
             if col not in cols:
                 conn.execute(f"ALTER TABLE watches ADD COLUMN {col} {ddl}")
@@ -291,12 +297,14 @@ def clear_account() -> None:
 # ---------------------------------------------------------------- watches
 
 WATCH_FIELDS = [
-    "title", "douban_id", "year", "kind", "season", "keywords", "cover_url", "target_dir", "target_fid",
+    "title", "douban_id", "year", "kind", "season", "keywords", "aliases", "expected_episodes",
+    "duration_minutes", "cover_url", "target_dir", "target_fid",
     "include_words", "exclude_words", "quality_pref", "max_candidates", "max_saves_per_run",
     "allow_archive", "auto_save", "enabled", "interval_minutes",
 ]
 WATCH_DEFAULTS: dict[str, Any] = {
-    "title": "", "douban_id": "", "year": "", "kind": "tv", "season": 1, "keywords": "", "cover_url": "",
+    "title": "", "douban_id": "", "year": "", "kind": "tv", "season": 1, "keywords": "", "aliases": "",
+    "expected_episodes": 0, "duration_minutes": 0, "cover_url": "",
     "target_dir": "", "target_fid": "", "include_words": "", "exclude_words": "",
     "quality_pref": "auto", "max_candidates": 4, "max_saves_per_run": 30,
     "allow_archive": 0, "auto_save": 0, "enabled": 1, "interval_minutes": 360,
@@ -310,10 +318,15 @@ def _clean_watch(data: dict) -> dict:
             v = data[f]
             if f in ("season", "max_candidates", "max_saves_per_run", "interval_minutes"):
                 v = int(v or 0) if str(v).strip() != "" else WATCH_DEFAULTS[f]
+            elif f in ("expected_episodes", "duration_minutes"):
+                try:
+                    v = max(0, int(float(v or 0)))
+                except (TypeError, ValueError):
+                    v = 0
             elif f in ("allow_archive", "auto_save", "enabled"):
                 v = 1 if v in (True, 1, "1", "true", "True", "on") else 0
-            elif f in ("title", "douban_id", "year", "kind", "keywords", "cover_url", "target_dir", "target_fid",
-                       "include_words", "exclude_words", "quality_pref"):
+            elif f in ("title", "douban_id", "year", "kind", "keywords", "aliases", "cover_url",
+                       "target_dir", "target_fid", "include_words", "exclude_words", "quality_pref"):
                 v = str(v if v is not None else "").strip()
             out[f] = v
     return out
@@ -367,6 +380,25 @@ def delete_watch(watch_id: int) -> None:
         conn.execute("DELETE FROM watches WHERE id = ?", (watch_id,))
         conn.execute("DELETE FROM saved_items WHERE watch_id = ?", (watch_id,))
         conn.execute("DELETE FROM runs WHERE watch_id = ?", (watch_id,))
+
+
+def reset_watch_progress(watch_id: int, clear_target_fid: bool = False) -> dict:
+    """清空某个追更的「已转存记录 + 下载记录」，保留追更配置本身。
+
+    用于误转存后的重置：记录清掉后下一次巡检会把它当成全新追更重新比对。
+    clear_target_fid：连云盘目录也删了的时候要清掉缓存的目录 fid（下次重新解析）。
+    """
+    with connect() as conn:
+        saved = conn.execute("SELECT COUNT(*) AS n FROM saved_items WHERE watch_id = ?",
+                             (watch_id,)).fetchone()["n"]
+        dls = conn.execute("SELECT COUNT(*) AS n FROM downloads WHERE watch_id = ?",
+                           (watch_id,)).fetchone()["n"]
+        conn.execute("DELETE FROM saved_items WHERE watch_id = ?", (watch_id,))
+        conn.execute("DELETE FROM downloads WHERE watch_id = ?", (watch_id,))
+        if clear_target_fid:
+            conn.execute("UPDATE watches SET target_fid = '', updated_at = ? WHERE id = ?",
+                         (now_iso(), watch_id))
+    return {"saved_items": int(saved), "downloads": int(dls)}
 
 
 def touch_watch_result(watch_id: int, status: str, message: str) -> None:

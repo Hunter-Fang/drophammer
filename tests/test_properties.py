@@ -601,3 +601,74 @@ def test_planner_keeps_date_units_and_skips_existing():
     cand = Candidate("c", "某综艺", "https://pan.quark.cn/s/c", "c", "st", files=files)
     plan = build_plan("tv", 1, "auto", False, [cand], existing_from_paths(["20261224.mp4"], "tv", 1))
     assert sorted(e.unit for e in plan.saves) == ["D20261226-上", "D20261226-下"]
+
+
+# ================================================================ 候选相关性（bug：关键词只做子串包含，
+# 「天赋」把「词条神祇天赋无上限 (305集)」当成正片，转存并下载了 30 集同名短剧）
+
+_CJK = st.characters(min_codepoint=0x4E00, max_codepoint=0x9FFF)
+_NOISE = st.sampled_from([
+    " 4K", " 1080p", " 2160p", " HDR", " DV", " 60fps", " 中字", " 国语", " 内封", " 蓝光原盘",
+    " (2026)", "（2026）", " [2026]", " 更新至08集", " 更08集", " 全12集", " 12集全", " 连载中",
+    " S01E01-E08", " 韩剧", " 美剧", " 资源", " 网盘", " 夸克", " 高清", " 超清",
+])
+
+
+@given(prefix=_CJK, suffix=_CJK)
+@FAST
+def test_glued_chinese_neighbours_never_match(prefix, suffix):
+    """片名两侧被别的汉字粘住（词条神祇+天赋+无上限）时，绝不能当成同一部剧。"""
+    from app.episode import title_core, title_matches_subject
+    title = f"{prefix}天赋{suffix}"
+    if title_core(title) == "天赋":
+        return                                  # 两侧恰好被噪声规则剥掉了，不算反例
+    assert not title_matches_subject(title, ["天赋"])
+
+
+@given(noises=st.lists(_NOISE, min_size=0, max_size=6))
+@FAST
+def test_noise_around_the_name_always_matches(noises):
+    """片名 + 任意画质/年份/进度/平台噪声，必须仍然认得出是这部剧。"""
+    from app.episode import title_matches_subject
+    title = "天赋" + "".join(noises)
+    assert title_matches_subject(title, ["天赋"])
+
+
+@given(episodes=st.integers(min_value=1, max_value=60), extra=st.integers(min_value=1, max_value=400))
+@FAST
+def test_candidate_with_far_too_many_episodes_is_dropped(episodes, extra):
+    """豆瓣标 N 集的剧，分享里冒出远超 N 的集数 → 那是同名短剧，整个候选必须被跳过。"""
+    from app.planner import Candidate, Existing, ShareFile, build_plan
+    total = episodes * 2 + 21 + extra            # 一定超过 expected*2+20 的门槛
+    files = [ShareFile(fid=f"f{n}", fid_token=f"t{n}", name=f"{n}.mp4", path=f"{n}.mp4",
+                       parent_fid="0", size=2 * 1024 * MB) for n in range(1, total + 1)]
+    cand = Candidate("junk", "同名短剧", "https://pan.quark.cn/s/j", "j", "st", files=files)
+    plan = build_plan("tv", 1, "auto", False, [cand], Existing(),
+                      expected_episodes=episodes)
+    assert plan.saves == []
+    assert any("集数远超豆瓣标注" in c.skip_reason for c in plan.candidate_summaries)
+
+
+@given(size=st.integers(min_value=1, max_value=19 * MB))
+@FAST
+def test_files_under_the_size_floor_are_never_planned(size):
+    """单集 5~17MB 的「剧集」是短剧/引流片段：低于体积门槛的文件不进规划。"""
+    from app.planner import Candidate, Existing, ShareFile, build_plan
+    files = [ShareFile(fid="f1", fid_token="t1", name="01.mp4", path="01.mp4",
+                       parent_fid="0", size=size)]
+    cand = Candidate("tiny", "某剧", "https://pan.quark.cn/s/t", "t", "st", files=files)
+    plan = build_plan("tv", 1, "auto", False, [cand], Existing(), min_file_bytes=20 * MB)
+    assert plan.saves == []
+
+
+@given(unit=st.sampled_from(["S01E01", "S02E13", "S01E07-上", "D20261226", "D20261226-下", "MOVIE"]),
+       ext=st.sampled_from([".mkv", ".mp4", ".ts", ".avi"]))
+@FAST
+def test_canonical_local_name_is_safe_and_keeps_extension(unit, ext):
+    """本地落盘名：规范命名 + 保留扩展名 + 不含路径分隔符（不会再出现裸的 1.mp4）。"""
+    from app.episode import canonical_file_name
+    name = canonical_file_name("天赋", "2026", unit, f"原名{ext}")
+    assert name.endswith(ext)
+    assert name.startswith("天赋 (2026)")
+    assert not any(ch in name for ch in "/\\:*?\"<>|")
+    assert name != f"原名{ext}"

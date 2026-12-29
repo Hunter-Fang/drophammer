@@ -33,7 +33,7 @@ from typing import Callable
 import httpx
 
 from . import config, db, quark
-from .episode import is_archive, is_video, media_unit, parse_media
+from .episode import canonical_file_name, is_archive, is_video, media_unit, parse_media
 from .quark import DOWNLOAD_HEADERS, QuarkApiError, QuarkClient, normalize_dir
 
 log = logging.getLogger(config.APP_SLUG)
@@ -979,13 +979,35 @@ class Downloader:
         skipped = 0
         total = 0
         same_mode = str(settings.get("download_same_name") or "skip")
+        title = str(watch.get("title") or "").strip()
+        year = str(watch.get("year") or "").strip()
+        season = int(watch.get("season") or 1)
+        unit_kind = "movie" if watch.get("kind") == "movie" else "tv"
+        # 已有任务按「夸克原文件名」记住它的本地路径：升级后不因为改了命名规则就重下一遍
+        known = {r["file_name"]: r for r in db.list_downloads(watch_id=watch_id, limit=2000)}
+        used_paths: set[str] = set()
         for it in items:
             name = str(it.get("file_name") or "")
             size = int(it.get("size") or 0)
             if not name or not (is_video(name) or is_archive(name)):
                 continue
             total += 1
-            lp = os.path.join(local_dir, safe_file_name(name))
+            mi = parse_media(name, season)
+            unit = media_unit(unit_kind, mi) or ""
+            prev = known.get(name)
+            if prev and prev.get("local_path"):
+                lp = str(prev["local_path"])
+            else:
+                # 新文件按规范命名：剧名 (年份) S01E01.mkv，不再沿用夸克里的 1.mp4 / 30.mp4
+                lp = os.path.join(local_dir, safe_file_name(canonical_file_name(title, year, unit, name)))
+                if lp in used_paths:                     # 同一批里撞名（重复文件）：加 (1)(2)
+                    base, ext = os.path.splitext(lp)
+                    for i in range(1, 500):
+                        cand = f"{base} ({i}){ext}"
+                        if cand not in used_paths and not os.path.exists(cand):
+                            lp = cand
+                            break
+            used_paths.add(lp)
             if os.path.exists(lp):
                 same_size = False
                 try:
@@ -998,8 +1020,6 @@ class Downloader:
                 if same_mode == "keep":
                     lp = _non_conflict_path(lp)
                 # overwrite：沿用原路径，完成后 os.replace 覆盖
-            mi = parse_media(name, int(watch.get("season") or 1))
-            unit = media_unit("movie" if watch.get("kind") == "movie" else "tv", mi) or ""
             row, created = db.upsert_download(
                 watch_id, unit, name, str(it.get("fid") or ""), size, lp,
                 force=(same_mode == "overwrite"),

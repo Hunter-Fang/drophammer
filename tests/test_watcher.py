@@ -199,3 +199,62 @@ def test_year_filter_excludes_old_show(monkeypatch):
     run = Watcher().run_watch(w["id"], dry_run=True)
     assert run["status"] == "empty"
     assert "过滤" in run["message"]
+
+
+def test_same_word_short_drama_is_never_scanned(monkeypatch):
+    """关键词只做子串包含时，「词条神祇天赋无上限 (305集)」会被当成正片抓下来。
+
+    现在标题主干不是《天赋》就整条排除，连分享链接都不去取。
+    """
+    src = FakeSource(results=[
+        SourceItem(id="junk1", title="词条神祇天赋无上限 (305集)", snippet="", created_at="2026-12-28T09:26:13Z"),
+        SourceItem(id="junk2", title="窥见众人天赋我桃李满天下 (102集)", snippet="", created_at="2026-12-28T08:35:16Z"),
+        SourceItem(id="junk3", title="天赋异禀 第二季", snippet="", created_at="2026-12-28T08:00:00Z"),
+    ])
+    monkeypatch.setattr("app.watcher.get_source", lambda: src)
+    monkeypatch.setattr("app.watcher.QuarkClient", FakeQuark)
+    w = make_watch(title="天赋", keywords="天赋", target_dir="/x")
+    run = Watcher().run_watch(w["id"], dry_run=True)
+    assert run["status"] == "empty"
+    assert "都不是《天赋》" in run["message"]
+    d = run["detail"]
+    assert d["search"]["off_topic_count"] == 3
+    assert d["search"]["filtered_count"] == 0
+    assert d["candidates"] == []            # 一条分享都没去抓
+    assert src.resolve_calls == 0
+
+
+def test_real_share_still_passes_the_subject_check(monkeypatch):
+    src = FakeSource(results=[
+        SourceItem(id="junk", title="用天赋打造可持续的商业模式", snippet="", created_at="2026-12-28T09:00:00Z"),
+        SourceItem(id="real", title="天赋（2026）S01E01 - E08 1080p", snippet="", created_at="2026-12-28T02:25:28Z"),
+    ])
+    monkeypatch.setattr("app.watcher.get_source", lambda: src)
+    monkeypatch.setattr("app.watcher.QuarkClient", FakeQuark)
+    w = make_watch(title="天赋", keywords="天赋", target_dir="/x")
+    run = Watcher().run_watch(w["id"], dry_run=True)
+    assert run["status"] == "ok", run["message"]
+    d = run["detail"]
+    assert d["search"]["off_topic_count"] == 1
+    assert d["search"]["filtered_count"] == 1
+    assert len(d["candidates"]) == 1 and d["candidates"][0]["id"] == "real"
+
+
+def test_oversized_episode_count_candidate_is_skipped(monkeypatch):
+    """同名短剧混进来时：集数远超豆瓣标注 → 规划阶段整条跳过，不进转存清单。"""
+    class ShortDramaQuark(FakeQuark):
+        def share_tree(self, pwd_id, stoken, title="", **kw):
+            files = [ShareFile(fid=f"f{n}", fid_token=f"t{n}", name=f"{n}.mp4", path=f"{n}.mp4",
+                               parent_fid="0", size=100 * 1024 * 1024) for n in range(1, 306)]
+            return SimpleNamespace(files=files, title=title, truncated=False, dirs_scanned=1)
+
+    src = FakeSource(results=[
+        SourceItem(id="junk", title="天赋 (305集)", snippet="", created_at="2026-12-28T09:26:13Z"),
+    ])
+    monkeypatch.setattr("app.watcher.get_source", lambda: src)
+    monkeypatch.setattr("app.watcher.QuarkClient", ShortDramaQuark)
+    w = make_watch(title="天赋", keywords="天赋", target_dir="/x", expected_episodes=12)
+    run = Watcher().run_watch(w["id"], dry_run=True)
+    d = run["detail"]
+    assert d["plan"]["saves"] == []
+    assert any("集数远超豆瓣标注" in c["skip_reason"] for c in d["plan"]["candidates"])

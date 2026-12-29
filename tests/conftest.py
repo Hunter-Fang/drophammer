@@ -11,6 +11,8 @@ if str(ROOT) not in sys.path:
 os.environ.setdefault("DROPHAMMER_SCHEDULER", "0")
 os.environ.setdefault("DROPHAMMER_DATA_DIR", tempfile.mkdtemp(prefix="drophammer-test-"))
 os.environ.setdefault("DROPHAMMER_LOCAL_ROOTS", "")
+# 测试不许打真实网络：巡检时按豆瓣 ID 补齐别名/集数/时长的那一步关掉
+os.environ.setdefault("DROPHAMMER_DOUBAN_ENRICH", "0")
 
 import pytest  # noqa: E402
 

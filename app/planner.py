@@ -102,17 +102,24 @@ def _better(a: Entry, b: Entry | None) -> bool:
 
 
 def prepare_candidate(kind: str, default_season: int, pref: str, allow_archive: bool,
-                      cand: Candidate) -> PreparedCandidate:
+                      cand: Candidate, expected_episodes: int = 0,
+                      min_file_bytes: int = 0) -> PreparedCandidate:
     editions: dict[str, dict[str, Entry]] = {}
     movies: list[Entry] = []
     distinct_eps: set[str] = set()
     usable_ext_ok = 0
+    too_small = 0
 
     for f in cand.files:
         if not f.name or is_junk(f.path) or is_junk(f.name):
             continue
         mi = parse_media(f.path, default_season)
         if not (mi.is_video or (allow_archive and mi.is_archive)):
+            continue
+        # 体积门槛：一集 65 分钟的剧不可能只有 5~17MB（那是短剧/引流片段）。
+        # 门槛按豆瓣单集时长换算（见 watcher.min_file_bytes），未知大小（size=0）不拦。
+        if min_file_bytes and f.size and f.size < min_file_bytes:
+            too_small += 1
             continue
         usable_ext_ok += 1
         if kind == "movie":
@@ -136,7 +143,8 @@ def prepare_candidate(kind: str, default_season: int, pref: str, allow_archive: 
         if len(distinct_eps) >= 3:
             return PreparedCandidate(cand, {}, [], set(), "看起来是剧集资源，已跳过")
         if not movies:
-            return PreparedCandidate(cand, {}, [], set(), "没有可用视频文件")
+            reason = "文件都小于体积门槛" if too_small else "没有可用视频文件"
+            return PreparedCandidate(cand, {}, [], set(), reason)
         best = None
         for e in movies:
             if best is None or (e.quality, e.file.size) > (best.quality, best.file.size):
@@ -145,8 +153,16 @@ def prepare_candidate(kind: str, default_season: int, pref: str, allow_archive: 
 
     units = {u for ed in editions.values() for u in ed}
     if not units:
-        reason = "只找到无集号的文件" if usable_ext_ok else "没有可用视频文件"
+        if too_small and not usable_ext_ok:
+            reason = "文件都小于体积门槛（疑似短剧/引流片段）"
+        else:
+            reason = "只找到无集号的文件" if usable_ext_ok else "没有可用视频文件"
         return PreparedCandidate(cand, {}, [], set(), reason)
+    # 集数门槛：豆瓣标 12 集的剧，分享里冒出 305 集 —— 那是同名短剧，不是同一部剧。
+    if expected_episodes and len(units) > expected_episodes * 2 + 20:
+        return PreparedCandidate(
+            cand, {}, [], set(),
+            f"集数远超豆瓣标注（{len(units)} 个单元 vs 豆瓣 {expected_episodes} 集），已跳过")
     return PreparedCandidate(cand, editions, [], units)
 
 
@@ -234,10 +250,13 @@ def _unit_sort_key(unit: str) -> tuple[int, int, int]:
 
 def build_plan(kind: str, default_season: int, pref: str, allow_archive: bool,
                candidates: list[Candidate], existing: Existing,
-               max_candidates: int = 4, max_saves: int = 0) -> Plan:
+               max_candidates: int = 4, max_saves: int = 0,
+               expected_episodes: int = 0, min_file_bytes: int = 0) -> Plan:
     notes: list[str] = []
     prepared: list[PreparedCandidate] = [
-        prepare_candidate(kind, default_season, pref, allow_archive, c) for c in candidates
+        prepare_candidate(kind, default_season, pref, allow_archive, c,
+                          expected_episodes=expected_episodes, min_file_bytes=min_file_bytes)
+        for c in candidates
     ]
 
     available: set[str] = set()

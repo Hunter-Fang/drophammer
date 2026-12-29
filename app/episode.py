@@ -435,3 +435,93 @@ def year_matches(text: str, year: str) -> bool:
         return True
     return year in full
 
+
+# ------------------------------------------------------------------ 标题主干 / 候选相关性
+
+# 分享标题里的「噪声」：画质、编码、平台、进度、语言、类型、年份。
+# 剥掉它们剩下的才是片名主干——判断「这条分享是不是我要的那部剧」必须基于主干，
+# 只做子串包含会把「天赋」匹配到「词条神祇天赋无上限」「窥见众人天赋我桃李满天下」。
+_TITLE_NOISE = re.compile(
+    r"(?<![A-Z0-9])(?:"
+    r"4K|2160P|1080[PI]?|720P|480P|UHD|FHD|HDR10\+?|HDR|DV|REMUX|BLU-?RAY|BD|WEB-?DL|WEBRIP|HDTV|"
+    r"X26[45]|H\.?26[45]|HEVC|AVC|AAC|DTS|AC3|10BIT|60FPS|60帧|NF|NETFLIX|AMZN|DSNP|TVING"
+    r")(?![A-Z0-9])"
+    r"|S\d{1,2}E\d{1,4}(?:\s*[-~至到]\s*E?\d{1,4})?"
+    r"|(?<![A-Z0-9])S\d{1,2}(?![0-9])"
+    r"|SEASON\s*\d{1,2}"
+    r"|(?:19|20)\d{2}"
+    r"|第\s*[0-9一二三四五六七八九十]{1,3}\s*季"
+    r"|(?:更新|连载|全|共|至|已|更)\s*(?:至|到)?\s*\d{1,4}\s*[集话話]?"
+    r"|\d{1,4}\s*[集话話]\s*全"
+    r"|\d{1,4}\s*[集话話]"
+    r"|中文字幕|多国字幕|多国语字幕|中字|双字|双语|国语|国配|粤语|韩语|日语|英语|台语|泰语|"
+    r"内封|外挂|简繁|字幕|杜比|环绕|立体声|臻彩|高亮"
+    r"|主演|导演|剪辑版|未删减|加长版|修复版|典藏版|完整版|收藏版|抢先看|独家|首发"
+    r"|夸克|网盘|资源|分享|高清|超清|蓝光|原盘|修复|重制|完结|未完结|连载中|更新中|全集|合集|新番|连载|更新|已"
+    r"|韩剧|美剧|日剧|国剧|国产剧|港剧|台剧|泰剧|电视剧|剧集|电影|动漫|动画|番剧|综艺|纪录片|短剧",
+    re.I,
+)
+
+
+def title_core(text: str) -> str:
+    """把标题压成「片名主干」：剥掉画质/年份/进度/平台等噪声，再去掉所有非字母数字。
+
+    '天赋 礼物（2026） 更至8集 4K 超清 中字资源' → '天赋礼物'
+    '词条神祇天赋无上限 (305集)'                → '词条神祇天赋无上限'
+    """
+    t = _TITLE_NOISE.sub(" ", (text or "").upper())
+    return re.sub(r"[^0-9A-Z\u4e00-\u9fff\uac00-\ud7af]+", "", t)
+
+
+def title_matches_subject(title: str, names: list[str]) -> bool:
+    """这条分享讲的是不是「我要的那部剧」。
+
+    规则：把标题压成主干，再把片名/别名/原名从主干里挖掉，**剩下的必须为空**。
+    ——只做子串包含会把「天赋」匹配到「词条神祇天赋无上限」「窥见众人天赋我桃李满天下」
+    「天赋异禀 第二季」「用天赋打造可持续的商业模式」这些完全不同的剧。
+    """
+    core = title_core(title)
+    if not core:
+        return False
+    rest = core
+    hit = False
+    for name in sorted({title_core(n) for n in names if title_core(n)}, key=len, reverse=True):
+        if name and name in rest:
+            rest = rest.replace(name, "")
+            hit = True
+    return hit and not rest
+
+
+# ------------------------------------------------------------------ 本地文件命名
+
+_RE_UNIT_EP = re.compile(r"^S(\d{2,4})E(\d{2,4})(?:-(上|中|下))?$")
+_RE_UNIT_DATE = re.compile(r"^D(\d{4})(\d{2})(\d{2})(?:-(上|中|下))?$")
+
+
+def canonical_file_name(title: str, year: str, unit: str, original_name: str) -> str:
+    """本地落盘名：剧名 (年份) S01E01.mkv / 剧名 (年份) 2026.12.26.mkv / 剧名 (年份).mkv。
+
+    不再沿用夸克里的原名（1.mp4、30.mp4 这种裸数字没法看，也没法被媒体库识别）。
+    解析不出单元时退回原名。
+    """
+    ext = ext_of(original_name)
+    stem = (title or "").strip()
+    if not stem:
+        return original_name
+    prefix = f"{stem} ({year.strip()})" if (year or "").strip() else stem
+    m = _RE_UNIT_EP.match(unit or "")
+    if m:
+        tail = f"S{int(m.group(1)):02d}E{int(m.group(2)):02d}"
+        if m.group(3):
+            tail += f"-{m.group(3)}"
+        return f"{prefix} {tail}{ext}"
+    m = _RE_UNIT_DATE.match(unit or "")
+    if m:
+        tail = f"{m.group(1)}.{m.group(2)}.{m.group(3)}"
+        if m.group(4):
+            tail += f"-{m.group(4)}"
+        return f"{prefix} {tail}{ext}"
+    if unit == "MOVIE":
+        return f"{prefix}{ext}"
+    return original_name
+

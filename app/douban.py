@@ -97,6 +97,29 @@ def _abstract(sid: str) -> dict | None:
     return data["subject"]
 
 
+def _duration_minutes(durations) -> int | None:
+    """豆瓣 durations 形如 ['65分钟'] / ['45分钟'] / ['120分钟']；取第一个能解析的。"""
+    for raw in durations or []:
+        m = re.search(r"(\d{1,4})\s*分钟", str(raw))
+        if m:
+            return int(m.group(1))
+    return None
+
+
+def _aliases(d) -> list[str]:
+    """条目的其它名字：aka（别名）+ original_title（原名）。用于候选相关性匹配。"""
+    out: list[str] = []
+    for key in ("aka", "aliases"):
+        for v in (d.get(key) or []):
+            s = str(v).strip()
+            if s and s not in out:
+                out.append(s)
+    orig = str(d.get("original_title") or "").strip()
+    if orig and orig not in out:
+        out.append(orig)
+    return out
+
+
 def _from_rexxar(sid: str, d: dict) -> dict:
     genres = [str(g) for g in (d.get("genres") or [])]
     subtype = str(d.get("type") or "").lower()
@@ -115,6 +138,8 @@ def _from_rexxar(sid: str, d: dict) -> dict:
         "kind": kind,
         "subtype": subtype,
         "episodes_count": episodes,
+        "aliases": _aliases(d),
+        "duration_minutes": _duration_minutes(d.get("durations")),
         "types": genres,
         "url": f"https://movie.douban.com/subject/{sid}/",
         "cover": cover,
@@ -141,6 +166,8 @@ def _from_abstract(sid: str, sub: dict) -> dict:
         "kind": kind,
         "subtype": str(sub.get("subtype") or ""),
         "episodes_count": episodes,
+        "aliases": _aliases(sub),
+        "duration_minutes": _duration_minutes(sub.get("durations")),
         "types": types,
         "url": str(sub.get("url") or f"https://movie.douban.com/subject/{sid}/"),
         "cover": "",                      # PC 端接口不给封面

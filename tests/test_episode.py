@@ -2,11 +2,14 @@
 import pytest
 
 from app.episode import (
+    canonical_file_name,
     clean_title,
     parse_media,
     parse_title_progress,
     quality_label,
     quality_score,
+    title_core,
+    title_matches_subject,
     unit_key,
 )
 from app.planner import existing_from_paths
@@ -108,3 +111,58 @@ def test_unit_key_and_existing():
     assert ex.has_video is True
     ex_movie = existing_from_paths(["电影.2026.4K.mkv"], "movie", 1)
     assert "MOVIE" in ex_movie.units
+
+
+# ------------------------------------------------------------------ 候选相关性（bug：关键词只做子串包含，
+# 「天赋」把「词条神祇天赋无上限 (305集)」这类同名短剧当成正片，30 集短剧被转存+下载）
+
+GIFT_NAMES = ["天赋", "礼物", "Gift", "기프트"]
+
+
+@pytest.mark.parametrize("title", [
+    "天赋（2026）S01E01 - E08 1080p",
+    "天赋 礼物（2026） 更至8集 4K 超清 中字资源",
+    "天赋 [2026][NF][1080p][更新至07集]",
+    "天赋 更07集 4K",
+    "天赋 更08 [2026][韩剧][中字]",
+    "天赋(2026)【更06集】【NF.1080p】",
+    "天赋 기프트 (2026) [1080P] [内封多国字幕] [更至8集]",
+    "天赋 连载中",
+    "Gift.2026.S01.1080p.NF.WEB-DL",
+    "礼物 (2026) 1080p 全8集",
+])
+def test_real_shares_of_the_same_show_match(title):
+    assert title_matches_subject(title, GIFT_NAMES), title
+
+
+@pytest.mark.parametrize("title", [
+    "词条神祇天赋无上限 (305集)",
+    "词条神祇天赋无上限第二季 (135集)",
+    "窥见众人天赋我桃李满天下 (102集)",
+    "用天赋打造可持续的商业模式",
+    "末日不对劲!特殊天赋死感这么浓",
+    "天赋的代价",
+    "天赋异禀 第二季",
+    "全民求生我靠爱神天赋封神 (138集) | 短剧",
+])
+def test_same_word_but_different_show_is_rejected(title):
+    assert not title_matches_subject(title, GIFT_NAMES), title
+
+
+def test_title_core_strips_noise_only():
+    assert title_core("天赋 礼物（2026） 更至8集 4K 超清 中字资源") == "天赋礼物"
+    assert title_core("词条神祇天赋无上限 (305集)") == "词条神祇天赋无上限"
+    assert title_core("新聊斋 (2026) 4K 60FPS 高亮 [更新28集]") == "新聊斋"
+    # 片名本身含「全」等噪声字时不能被误剥
+    assert title_core("全职高手 2026 4K") == "全职高手"
+
+
+def test_canonical_file_name():
+    assert canonical_file_name("天赋", "2026", "S01E01", "1.mp4") == "天赋 (2026) S01E01.mp4"
+    assert canonical_file_name("天赋", "2026", "S01E12-上", "12.mp4") == "天赋 (2026) S01E12-上.mp4"
+    assert canonical_file_name("天赋", "2026", "D20261226-下", "20261226(下).mp4") == "天赋 (2026) 2026.12.26-下.mp4"
+    assert canonical_file_name("某电影", "2026", "MOVIE", "a.mkv") == "某电影 (2026).mkv"
+    # 解析不出单元时退回原名，不猜
+    assert canonical_file_name("天赋", "2026", "", "随便.mp4") == "随便.mp4"
+    # 没有年份就不带年份
+    assert canonical_file_name("天赋", "", "S01E02", "2.mp4") == "天赋 S01E02.mp4"
