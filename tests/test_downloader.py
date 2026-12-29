@@ -106,9 +106,6 @@ def test_upsert_download_lifecycle():
     d4, created4 = db.upsert_download(1, "S01E01", "01.mkv", "fid1", 100, "/tmp/a/01.mkv")
     assert not created4 and d4["status"] == "done"
     assert db.download_stats(1)["done"] == 1
-    db.update_download(d1["id"], status="done")
-    assert db.clear_finished_downloads() == 1
-    assert db.download_stats(1)["done"] == 0
 
 
 # ------------------------------------------------------------------ 自动分段规划

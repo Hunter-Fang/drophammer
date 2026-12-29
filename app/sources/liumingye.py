@@ -9,7 +9,7 @@
 """
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 
 from .. import db
 from ..http import UpstreamError, search_http
@@ -24,8 +24,6 @@ class SourceItem:
     type: str = "quark"
     source: str = "liumingye"
 
-    def to_dict(self) -> dict:
-        return asdict(self)
 
 
 class LiumingyeSource:

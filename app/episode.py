@@ -358,9 +358,3 @@ def year_matches(text: str, year: str) -> bool:
         return True
     return year in full
 
-
-def sanitize_dir_name(name: str) -> str:
-    """夸克目录名去掉 Windows/夸克不友好字符。"""
-    t = re.sub(r'[\\/:*?"<>|\r\n\t]', " ", name or "")
-    t = re.sub(r"\s+", " ", t).strip(" .")
-    return t or "未命名"

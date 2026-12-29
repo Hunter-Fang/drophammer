@@ -43,16 +43,23 @@ class RateLimiter:
         self._lock = threading.Lock()
         self._next_at = 0.0
 
-    def wait(self) -> None:
+    def wait(self) -> float:
+        """等到轮到自己，返回真正放行的时刻（monotonic）。
+
+        下一次放行锚在「真正放行的这一刻」：原来锚在计划时刻，睡眠一旦超时
+        （很常见），下一次调用就会提前放行，相邻两次间隔会短于 min_interval，
+        等于偷偷放大了频率。
+        """
         if self.min_interval <= 0:
-            return
-        with self._lock:
-            now = time.monotonic()
-            target = max(now, self._next_at)
-            self._next_at = target + self.min_interval
-            delay = target - now
-        if delay > 0:
-            time.sleep(delay)
+            return time.monotonic()
+        while True:
+            with self._lock:
+                now = time.monotonic()
+                delay = self._next_at - now
+                if delay <= 0:
+                    self._next_at = now + self.min_interval
+                    return now
+            time.sleep(min(delay, 0.25))
 
 
 class HttpClient:
@@ -112,11 +119,6 @@ class HttpClient:
             raise UpstreamError("返回结构异常", status=resp.status_code, url=url)
         return data
 
-    def close(self) -> None:
-        try:
-            self._client.close()
-        except Exception:
-            pass
 
 
 _clients: dict[str, HttpClient] = {}

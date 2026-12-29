@@ -3,3 +3,6 @@ pytest>=8.0
 
 # 图标生成脚本 packaging/fnos/make_icons.py 需要
 pillow>=10.0
+
+# 属性测试（tests/test_properties.py）
+hypothesis>=6.100

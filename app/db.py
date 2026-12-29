@@ -118,12 +118,45 @@ def now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+_generation = 0          # 库文件被替换（恢复备份）时 +1，让所有线程的旧连接失效
+_generation_lock = threading.Lock()
+
+
 def connect() -> sqlite3.Connection:
+    """每个线程复用一条连接。
+
+    原来每次调用都新建连接并重设 journal_mode，单次开销 ~200µs；而 get_settings / get_account
+    之类被每个请求、每个下载线程循环高频调用。WAL 下长连接不会阻塞写入，
+    `with connect() as conn` 仍然照常提交/回滚。
+    """
+    conn = getattr(_local, "conn", None)
+    gen = getattr(_local, "gen", -1)
+    if conn is not None and gen == _generation:
+        return conn
+    if conn is not None:
+        try:
+            conn.close()
+        except sqlite3.Error:
+            pass
     conn = sqlite3.connect(config.DB_PATH, timeout=15)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
+    # WAL 下 NORMAL：提交不 fsync（checkpoint 时才落盘），掉电最多丢最后几笔事务、不会损坏库。
+    # 日志与下载进度每秒都在写，FULL 的每次 fsync 是最大的写瓶颈。
+    conn.execute("PRAGMA synchronous=NORMAL")
     conn.execute("PRAGMA busy_timeout=8000")
+    _local.conn = conn
+    _local.gen = _generation
     return conn
+
+
+def invalidate_caches() -> None:
+    """设置缓存与连接都要作废：改了库（写设置、恢复备份、测试清库）之后调用。"""
+    global _generation, _settings_cache
+    with _generation_lock:
+        _generation += 1
+    with _settings_lock:
+        _settings_cache = None
 
 
 def init_db() -> None:
@@ -159,7 +192,24 @@ def _harden_permissions() -> None:
 
 # ---------------------------------------------------------------- settings
 
+_settings_cache: dict | None = None
+_settings_lock = threading.Lock()
+
+
 def get_settings() -> dict:
+    """读多写少：合并结果缓存在内存里，写设置 / 恢复备份时由 invalidate_caches() 作废。"""
+    global _settings_cache
+    with _settings_lock:
+        cached = _settings_cache
+    if cached is not None:
+        return dict(cached)
+    merged = _load_settings()
+    with _settings_lock:
+        _settings_cache = merged
+    return dict(merged)
+
+
+def _load_settings() -> dict:
     with connect() as conn:
         rows = conn.execute("SELECT key, value FROM settings").fetchall()
     stored: dict[str, Any] = {}
@@ -190,6 +240,7 @@ def update_settings(patch: dict) -> dict:
                 "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                 (k, json.dumps(v, ensure_ascii=False)),
             )
+    invalidate_caches()
     return get_settings()
 
 
@@ -549,13 +600,6 @@ def reset_stale_downloads() -> int:
         return cur.rowcount
 
 
-def clear_finished_downloads() -> int:
-    with connect() as conn:
-        cur = conn.execute(
-            "DELETE FROM downloads WHERE status IN ('done','failed','canceled')"
-        )
-        return cur.rowcount
-
 
 def download_stats(watch_id: int | None = None) -> dict:
     sql = "SELECT status, COUNT(*) AS n FROM downloads"
@@ -586,6 +630,9 @@ LOG_CATEGORIES = ("download", "account", "settings", "system")
 LOG_LEVELS = ("success", "info", "warn", "error")
 
 
+_log_counter = [0]
+
+
 def add_log(category: str, level: str, title: str, detail: str = "") -> None:
     if category not in LOG_CATEGORIES:
         category = "system"
@@ -597,10 +644,12 @@ def add_log(category: str, level: str, title: str, detail: str = "") -> None:
                 "INSERT INTO logs (ts, category, level, title, detail) VALUES (?,?,?,?,?)",
                 (now_iso(), category, level, (title or "")[:200], (detail or "")[:2000]),
             )
-            # 只保留最近 2000 条
-            conn.execute(
-                "DELETE FROM logs WHERE id IN (SELECT id FROM logs ORDER BY id DESC LIMIT -1 OFFSET 2000)"
-            )
+            # 只保留最近 2000 条：每 100 条裁一次，不必每次都扫全表
+            _log_counter[0] += 1
+            if _log_counter[0] % 100 == 0:
+                conn.execute(
+                    "DELETE FROM logs WHERE id IN (SELECT id FROM logs ORDER BY id DESC LIMIT -1 OFFSET 2000)"
+                )
     except Exception:  # noqa: BLE001
         pass
 

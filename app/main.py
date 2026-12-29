@@ -759,6 +759,23 @@ LOG_CAT_LABELS = [("download", "下载与同步"), ("account", "账号与安全"
 LOG_LEVEL_LABELS = [("success", "成功"), ("info", "信息"), ("warn", "警告"), ("error", "失败")]
 
 
+_disk_cache: dict = {"at": 0.0, "path": "", "free": 0, "total": 0}
+
+
+def _disk_usage(path: str) -> tuple[int, int]:
+    """磁盘占用缓存 10 秒：状态接口每 3.5 秒轮询一次，没必要每次都去 stat。"""
+    now = _time.monotonic()
+    if _disk_cache["path"] == path and now - _disk_cache["at"] < 10:
+        return _disk_cache["free"], _disk_cache["total"]
+    try:
+        u = shutil.disk_usage(path)
+        free, total = int(u.free), int(u.total)
+    except Exception:  # noqa: BLE001
+        free, total = 0, 0
+    _disk_cache.update({"at": now, "path": path, "free": free, "total": total})
+    return free, total
+
+
 def _env_info() -> dict:
     acct = db.get_account()
     settings = db.get_settings()
@@ -766,13 +783,10 @@ def _env_info() -> dict:
     free, total = 0, 0
     probe = d
     for cand in (d, str(config.DATA_DIR), "/"):
-        try:
-            if cand and os.path.isdir(cand):
-                free, total = shutil.disk_usage(cand)
-                probe = cand
-                break
-        except Exception:  # noqa: BLE001
-            continue
+        if cand and os.path.isdir(cand):
+            free, total = _disk_usage(cand)
+            probe = cand
+            break
     is_fnos = bool(os.environ.get("TRIM_APPNAME") or os.environ.get("TRIM_APPDEST"))
     env_name = ("fnOS" if is_fnos else platform.system()) + " · " + (platform.machine() or "")
     return {

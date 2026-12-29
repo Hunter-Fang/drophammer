@@ -31,4 +31,6 @@ def clean_db():
         )
     # 全局限速器是模块级状态：某个用例改了限速会污染后面的下载用例，必须复位
     _downloader._rate_gate.set_mbps(0)
+    # 清库是绕过 db 的写接口做的，设置缓存与连接都要作废
+    db.invalidate_caches()
     yield

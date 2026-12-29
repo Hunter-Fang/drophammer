@@ -7,7 +7,6 @@ from app.episode import (
     parse_title_progress,
     quality_label,
     quality_score,
-    sanitize_dir_name,
     unit_key,
 )
 from app.planner import existing_from_paths
@@ -96,7 +95,6 @@ def test_clean_title_and_dir():
     assert clean_title("新聊斋‎ (2026)") == "新聊斋"
     assert clean_title("新聊斋（2026）") == "新聊斋"
     assert clean_title("流浪地球2") == "流浪地球2"
-    assert sanitize_dir_name('新聊斋: 第1季?') == "新聊斋 第1季"
 
 
 def test_unit_key_and_existing():

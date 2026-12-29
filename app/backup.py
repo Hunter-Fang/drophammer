@@ -269,6 +269,7 @@ def restore(path: str | Path) -> dict:
             Path(str(config.DB_PATH) + suffix).unlink()
         except OSError:
             pass
+    db.invalidate_caches()      # 库文件被换掉了：旧连接与设置缓存全部作废
     db.init_db()
     db.reset_stale_downloads()
     info = {"restored_from": str(src), "safety": safety, **summary()}

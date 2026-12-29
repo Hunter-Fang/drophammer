@@ -358,8 +358,6 @@ footer.foot{color:var(--ink-3);font-size:var(--fs-12);text-align:center;margin-t
 .self-center{align-self:center}
 .center{text-align:center}
 .preline{white-space:pre-line;line-height:1.7}
-.break-all{word-break:break-all}
-.faint{color:var(--ink-3)}
 .err-text{color:var(--err)}
 .ml-2{margin-left:var(--s-2)}
 .clip{overflow:hidden}
@@ -850,6 +848,7 @@ var MASCOT = (function(){
   }
 
   function loop(now){
+    if (document.hidden){ raf = requestAnimationFrame(loop); return; }   // 页面在后台时停掉动画
     var t = now / 1000, alive = [];
     for (var i = 0; i < instances.length; i++){
       var it = instances[i];
@@ -917,6 +916,15 @@ function hydrateIcons(root){
     if (!els[i].firstChild) els[i].innerHTML = iconHtml(els[i].getAttribute("data-icon"));
   }
 }
+/* @pure:heroFocus */
+function heroFocus(st, speed){
+  st = st || {};
+  if (st.downloading) return { lab: "当前总速度", val: fmtSpeed(speed || 0), unit: "" };
+  if (st.queued) return { lab: "排队中", val: String(st.queued), unit: "个" };
+  if (st.done) return { lab: "已完成", val: String(st.done), unit: "个" };
+  return { lab: "暂无任务", val: "—", unit: "" };      // 没有任何任务时不能显示「0」
+}
+/* @end */
 function heroMetric(label, n, cls){
   /* 数字为 0 时不上色：状态色只出现在真的有状态的位置 */
   var c = Number(n || 0) > 0 ? cls : "";
@@ -1061,6 +1069,7 @@ function confirmClose(v){
 
 /* ---------------- 状态 / 用户 ---------------- */
 async function refreshStatus(){
+  if (document.hidden) return S.status;      // 页面在后台时不轮询
   try {
     var st = await api("/api/status");
     S.status = st;
@@ -1291,11 +1300,7 @@ function renderDownloads(){
   var d = S.dl || { tasks: [], stats: {}, total_speed: 0 };
   var st = d.stats || {}, tasks = d.tasks || [];
   $("dlWindowHint").textContent = (d.window && !d.window_open) ? ("当前不在下载时段 " + d.window + "，排队中的任务会在时段内自动开始") : "";
-  var active = (st.downloading || 0) + (st.queued || 0);
-  var focus;
-  if (st.downloading) focus = { lab: "当前总速度", val: fmtSpeed(d.total_speed || 0), unit: "" };
-  else if (st.queued) focus = { lab: "排队中", val: String(st.queued), unit: "个" };
-  else focus = { lab: st.done ? "已完成" : "暂无任务", val: st.done ? String(st.done) : "—", unit: st.done ? "个" : "" };
+  var focus = heroFocus(st, d.total_speed || 0);
   $("dlHero").innerHTML =
     '<div class="hero">' +
       '<div class="focus"><span class="lab">' + focus.lab + '</span>' +
