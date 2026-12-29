@@ -522,3 +522,24 @@ def test_new_env_prefix_wins(monkeypatch, value):
     assert config.env("PROBE") == value
     monkeypatch.delenv("DROPHAMMER_PROBE")
     assert config.env("PROBE") == "old"
+
+
+# ================================================================ 豆瓣链接解析（bug：移动端 App 分享链接不识别）
+
+@given(sid=st.integers(min_value=10000, max_value=999999999999),
+       kind=st.sampled_from(["movie", "tv", "book"]),
+       host=st.sampled_from(["www.douban.com", "m.douban.com", "movie.douban.com"]))
+@FAST
+def test_douban_id_survives_every_link_shape(sid, kind, host):
+    """纯数字、PC 条目页、移动端 App 分享链接、移动端网页、rexxar 接口都要解析出同一个 ID。"""
+    from app.douban import normalize_douban_id
+    shapes = [
+        str(sid),
+        f"https://{host}/subject/{sid}/",
+        f"https://www.douban.com/doubanapp/dispatch/{kind}/{sid}",
+        f"https://m.douban.com/movie/subject/{sid}/",
+        f"https://m.douban.com/rexxar/api/v2/{kind}/{sid}",
+        f"https://www.douban.com/doubanapp/dispatch/{kind}/{sid}?from=group",
+    ]
+    for shape in shapes:
+        assert normalize_douban_id(shape) == str(sid), shape

@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import platform
+import re
 import shutil
 import threading
 import time as _time
@@ -34,7 +35,7 @@ from .downloader import (
     roots_info,
     safe_check_path,
 )
-from .http import UpstreamError
+from .http import UpstreamError, douban_http
 from .quark import QuarkApiError, QuarkClient, normalize_dir
 from .scheduler import Scheduler
 from .watcher import BusyError, Watcher
@@ -198,6 +199,7 @@ class CookieIn(BaseModel):
 class WatchIn(BaseModel):
     title: str = ""
     douban_id: str = ""
+    cover_url: str = ""
     year: str = ""
     kind: str = "tv"
     season: int = 1
@@ -217,6 +219,7 @@ class WatchIn(BaseModel):
 class WatchPatch(BaseModel):
     title: str | None = None
     douban_id: str | None = None
+    cover_url: str | None = None
     year: str | None = None
     kind: str | None = None
     season: int | None = None
@@ -535,6 +538,42 @@ def watch_delete(watch_id: int, scope: str = "record"):
     db.add_log("system", "info", f"追更已删除：{w['title']}",
                f"范围={scope}" + ("；" + "；".join(notes) if notes else ""))
     return {"ok": True, "scope": scope, "notes": notes}
+
+
+# ------------------------------------------------------------------ 封面
+
+_COVER_HOST = re.compile(r"^https://img\d*\.doubanio\.com/")
+
+
+@app.get("/api/cover")
+def cover_proxy(u: str = Query(...)):
+    """豆瓣封面代理：豆瓣图片要求带 Referer，直接引用会被 418，所以由后端代取。"""
+    if not _COVER_HOST.match(u):
+        raise HTTPException(400, "只允许豆瓣图片地址")
+    try:
+        resp = douban_http().raw.get(u, headers={"Referer": "https://movie.douban.com/"}, timeout=15)
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(502, f"封面获取失败：{e}") from e
+    if resp.status_code != 200:
+        raise HTTPException(404, "封面不存在")
+    return Response(content=resp.content,
+                    media_type=resp.headers.get("content-type", "image/jpeg"),
+                    headers={"Cache-Control": "public, max-age=86400"})
+
+
+@app.post("/api/watches/{watch_id}/cover")
+def watch_cover(watch_id: int):
+    """给已有追更补封面（按豆瓣 ID 现取）。"""
+    w = db.get_watch(watch_id)
+    if not w:
+        raise HTTPException(404, "追更不存在")
+    if not (w.get("douban_id") or "").strip():
+        raise HTTPException(400, "这个追更没有豆瓣 ID，无法取封面")
+    cover = douban.fetch_cover(w["douban_id"])
+    if not cover:
+        raise HTTPException(404, "豆瓣没有返回封面（可能条目没有海报或接口被限流）")
+    db.update_watch(watch_id, {"cover_url": cover})
+    return {"ok": True, "cover_url": cover}
 
 
 # ------------------------------------------------------------------ 巡检

@@ -53,6 +53,9 @@
   }
 }
 *{box-sizing:border-box}
+/* 根滚动条不占位也不显示：各标签页内容高度不同，滚动条时有时无会让整页宽度来回跳 */
+html{scrollbar-width:none}
+html::-webkit-scrollbar{display:none}
 html,body{margin:0;padding:0}
 body{background:var(--paper);color:var(--ink);font:var(--fs-14)/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;-webkit-font-smoothing:antialiased}
 a{color:var(--ink);text-decoration:underline;text-decoration-color:var(--line);text-underline-offset:2px}
@@ -68,6 +71,8 @@ textarea{resize:vertical;min-height:78px;font-family:ui-monospace,Consolas,monos
 /* ---- 图标与吉祥物 ---- */
 .ico{width:var(--ico);height:var(--ico);flex:none;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
 .mascot{display:block;width:var(--m,32px);height:var(--m,32px);flex:none;color:var(--accent);overflow:visible}
+.wcover{position:relative;width:44px;height:62px;border-radius:var(--r-sm);overflow:hidden;flex:none;background:var(--line-2);display:grid;place-items:center}
+.wcover img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block}
 .appicon{width:28px;height:28px;border-radius:var(--r-sm);display:grid;place-items:center;color:#fff;flex:none;background:var(--cat-tv)}
 .appicon.movie{background:var(--cat-movie)} .appicon.anime{background:var(--cat-anime)}
 .appicon .ico{width:16px;height:16px}
@@ -166,7 +171,8 @@ textarea{resize:vertical;min-height:78px;font-family:ui-monospace,Consolas,monos
 .wact .row{display:flex;gap:var(--s-2)}
 .wact .row .btn{flex:1;padding-left:0;padding-right:0}
 @media (max-width:640px){
-  .witem{flex-direction:column;gap:var(--s-3);padding:var(--s-3)}
+  .witem{display:grid;grid-template-columns:auto minmax(0,1fr);gap:var(--s-3);padding:var(--s-3)}
+  .wact{grid-column:1 / -1}
   .wact{width:100%;flex-direction:row;flex-wrap:wrap}
   .wact .row{flex:1 1 45%}
 }
@@ -567,7 +573,8 @@ footer.foot{color:var(--ink-3);font-size:var(--fs-12);text-align:center;margin-t
       <div class="field">
         <label for="f-douban">豆瓣影音 ID 或链接</label>
         <div class="input-row">
-          <input id="f-douban" placeholder="如 36678425 或 movie.douban.com/subject/36678425/">
+          <input id="f-douban" placeholder="如 36678425，或豆瓣条目链接（PC / 移动端 App 分享链接都行）">
+          <input id="f-cover" type="hidden">
           <button class="btn" id="lookupBtn" onclick="lookupDouban()">解析</button>
         </div>
         <div class="hint" id="doubanHint">解析后自动填入片名、年份、类型，并生成关键词与目标目录</div>
@@ -1121,6 +1128,39 @@ function switchTab(name){
 }
 
 /* ---------------- 追更 ---------------- */
+function normalizeDoubanId(v){
+  /* 与后端一致：支持纯数字、PC 条目页、移动端 App 分享链接 */
+  if (!v) return "";
+  var m = /subject[\/=](\d{5,12})/.exec(v);
+  if (m) return m[1];
+  if (v.toLowerCase().indexOf("douban") >= 0){
+    var path = v.indexOf("://") >= 0 ? (v.split("?")[0].split("#")[0]) : v.split("?")[0].split("#")[0];
+    var ids = path.match(/(?<!\d)\d{5,12}(?!\d)/g);
+    if (ids && ids.length) return ids[ids.length - 1];
+    /* 老版 App 分享链接把 ID 放在 ?uri=/movie/<id> 里 */
+    var m2 = /[?&](?:uri|url|path|link|redirect|target)=([^&#]+)/.exec(v);
+    if (m2){
+      var ids2 = decodeURIComponent(m2[1]).match(/(?<!\d)\d{5,12}(?!\d)/g);
+      if (ids2 && ids2.length) return ids2[ids2.length - 1];
+    }
+  }
+  m = /^\s*(\d{5,12})\s*$/.exec(v);
+  return m ? m[1] : v;
+}
+async function backfillCovers(){
+  if (S.coversBackfilled) return;
+  S.coversBackfilled = true;
+  var list = S.watches.filter(function(w){ return w.douban_id && !w.cover_url; });
+  for (var i = 0; i < list.length; i++){
+    var w = list[i];
+    try {
+      var r = await api("/api/watches/" + w.id + "/cover", { method: "POST" });
+      w.cover_url = r.cover_url;
+      renderWatches();
+    } catch(e){ /* 没有海报或被限流：保留分类图标，不打扰用户 */ }
+    await sleep(300);
+  }
+}
 async function loadWatches(){
   if (!S.watchesLoaded) $("watchList").innerHTML = skeletonHtml(4);
   try {
@@ -1128,6 +1168,7 @@ async function loadWatches(){
     S.watches = d.watches || [];
     S.watchesLoaded = true;
     renderWatches();
+    backfillCovers();
   } catch(e){
     if (e && e.silent) return;
     $("watchList").innerHTML = errorBlock(e.message || "加载失败", "loadWatches()");
@@ -1161,8 +1202,11 @@ function renderWatches(){
       last = '<div class="wstatus"><span class="muted small">还没有运行过，先点「预览」</span></div>';
     }
     return '<div class="witem ' + (w.enabled ? "" : "off") + '">' +
+      '<div class="wcover" data-id="' + Number(w.id) + '">' + kindIcon(w.kind) +
+        (w.cover_url ? '<img src="/api/cover?u=' + encodeURIComponent(w.cover_url) + '" alt="" loading="lazy" onerror="this.remove()">' : "") +
+      '</div>' +
       '<div class="wmain">' +
-        '<div class="wtitle">' + kindIcon(w.kind) + esc(w.title) +
+        '<div class="wtitle">' + esc(w.title) +
           (w.year ? '<span class="yr">' + esc(w.year) + "</span>" : "") +
           '<span class="muted small">' + kindLabel(w.kind) + "</span>" +
           (w.douban_id ? '<a href="https://movie.douban.com/subject/' + esc(w.douban_id) + '/" target="_blank" rel="noreferrer">豆瓣 ' + esc(w.douban_id) + "</a>" : "") +
@@ -1642,6 +1686,7 @@ function openEditor(id){
   $("editorErr").textContent = "";
   var st = S.settings || {};
   $("f-douban").value = w ? (w.douban_id || "") : "";
+  $("f-cover").value = w ? (w.cover_url || "") : "";
   $("f-title").value = w ? w.title : "";
   $("f-year").value = w ? (w.year || "") : "";
   $("f-kind").value = w ? (w.kind || "tv") : "tv";
@@ -1671,6 +1716,7 @@ async function lookupDouban(){
     var d = await api("/api/douban/lookup?id=" + encodeURIComponent(v));
     $("f-title").value = d.title || ""; $("f-year").value = d.year || "";
     $("f-kind").value = d.kind || "tv"; $("f-keywords").value = d.title || "";
+    $("f-cover").value = d.cover || "";
     S.editorTargetAuto = ""; autoTarget();
     var extra = (d.episodes_count ? ("共 " + d.episodes_count + " 集 · ") : "") + ((d.types || []).join(" / "));
     $("doubanHint").textContent = "《" + d.raw_title + "》 " + (d.year || "") + " · " + kindLabel(d.kind) + (extra ? " · " + extra : "");
@@ -1679,7 +1725,8 @@ async function lookupDouban(){
 }
 async function saveWatch(){
   var payload = {
-    title: $("f-title").value.trim(), douban_id: $("f-douban").value.trim(), year: $("f-year").value.trim(),
+    title: $("f-title").value.trim(), douban_id: normalizeDoubanId($("f-douban").value.trim()),
+    cover_url: $("f-cover").value.trim(), year: $("f-year").value.trim(),
     kind: $("f-kind").value, season: parseInt($("f-season").value || "1", 10),
     keywords: $("f-keywords").value.trim(), target_dir: $("f-target").value.trim(),
     quality_pref: $("f-pref").value, max_candidates: parseInt($("f-maxcand").value || "4", 10),
