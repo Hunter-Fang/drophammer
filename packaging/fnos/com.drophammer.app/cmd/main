@@ -7,7 +7,7 @@ DATA_DIR="${TRIM_PKGVAR:-$APP_DIR/var}"
 PORT="${TRIM_SERVICE_PORT:-8668}"
 # 飞牛统一网关：只监听 Unix Socket（app/ui/config 里 gatewaySocket 声明的名字），不占 TCP 端口
 GATEWAY_SOCKET_NAME="app.sock"
-GATEWAY_PREFIX="/app/com.drophammer.app"
+GATEWAY_PREFIX="/app/com-drophammer-app"
 SOCK="$APP_DIR/$GATEWAY_SOCKET_NAME"
 PY="$APP_DIR/runtime/bin/python3"
 LOG_FILE="$DATA_DIR/drophammer.log"

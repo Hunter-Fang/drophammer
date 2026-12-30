@@ -10,7 +10,7 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 APP_NAME = "DropHammer"          # 英文名
 APP_TITLE = "大锤追更"            # 中文名
 APP_SLUG = "drophammer"          # 机器标识（fnOS appname / 日志文件名 / Cookie 名）
-APP_VERSION = "1.5.3"
+APP_VERSION = "1.5.4"
 
 
 def env(name: str, default: str = "") -> str:
@@ -41,7 +41,7 @@ PORT = env_int("PORT", 8668)
 # ------------------------------------------------------------------ 统一网关 / 鉴权
 # 飞牛统一网关：fnOS 先校验 NAS 登录态，再把请求转发到应用监听的 Unix Socket，
 # 并附带 X-Trim-Userid / X-Trim-Isadmin / X-Trim-Username。
-GATEWAY_PREFIX = env("GATEWAY_PREFIX", "/app/com.drophammer.app").rstrip("/")
+GATEWAY_PREFIX = env("GATEWAY_PREFIX", "/app/com-drophammer-app").rstrip("/")
 # socket 文件名（放在已安装应用的 target 目录，即 ${TRIM_APPDEST}/<名字>）；留空则走 TCP 端口
 GATEWAY_SOCKET = env("GATEWAY_SOCKET", "")
 # 鉴权模式：
