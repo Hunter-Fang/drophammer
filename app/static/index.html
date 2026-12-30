@@ -466,8 +466,9 @@ footer.foot{color:var(--ink-3);font-size:var(--fs-12);text-align:center;margin-t
 .sub-opt input.num{width:76px;padding:var(--s-1) var(--s-2)}
 .wl-item{display:flex;align-items:center;gap:var(--s-3);padding:var(--s-3) 0;border-bottom:1px solid var(--line-2)}
 .wl-item:last-child{border-bottom:0}
-.wl-cover{width:44px;height:62px;border-radius:var(--r-xs);background:var(--hover);flex:none;overflow:hidden}
-.wl-cover img{width:100%;height:100%;object-fit:cover;display:block}
+.wl-cover{position:relative;width:44px;height:62px;border-radius:var(--r-xs);background:var(--hover);flex:none;overflow:hidden;display:grid;place-items:center;color:var(--ink-3)}
+.wl-cover img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block}
+.wl-cover .ico{width:18px;height:18px}
 .wl-main{flex:1;min-width:0}
 .wl-title{font-size:var(--fs-13);font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .wl-meta{font-size:var(--fs-12);color:var(--ink-3);margin-top:var(--s-1)}
@@ -2714,7 +2715,8 @@ async function loadWatchlist(){
           acts += '<span class="pill ok">已建：' + esc(it.watch_title) + "</span>";
         }
         return '<div class="wl-item">' +
-          '<div class="wl-cover">' + (it.cover ? '<img src="/api/cover?u=' + encodeURIComponent(it.cover) + '" alt="" loading="lazy" onerror="this.remove()">' : '') + '</div>' +
+          '<div class="wl-cover">' + iconHtml("film") +
+          (it.cover ? '<img src="' + S.base + '/api/cover?u=' + encodeURIComponent(it.cover) + '" alt="" loading="lazy" onerror="this.remove()">' : '') + '</div>' +
           '<div class="wl-main"><div class="wl-title">' + esc(it.title || ("豆瓣 " + it.subject_id)) + "</div>" +
           '<div class="wl-meta">' + esc(it.year || "—") + " · 标记于 " + esc(it.marked_date || "—") + " · " + subStatusLabel(it.status) + "</div></div>" +
           '<div class="wl-act">' + acts + "</div></div>";
