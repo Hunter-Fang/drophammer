@@ -1011,7 +1011,8 @@ class Downloader:
                             lp = cand
                             break
             used_paths.add(lp)
-            if os.path.exists(lp):
+            file_gone = not os.path.exists(lp)
+            if not file_gone:
                 same_size = False
                 try:
                     same_size = size > 0 and os.path.getsize(lp) == size
@@ -1023,14 +1024,30 @@ class Downloader:
                 if same_mode == "keep":
                     lp = _non_conflict_path(lp)
                 # overwrite：沿用原路径，完成后 os.replace 覆盖
+            # 记录说「已完成」但本地文件已经不在了：允许覆盖这条记录重新排队，
+            # 否则 upsert_download 命中 done 行会返回「未新建」，永远不会再下回来。
+            stale_done = bool(prev and prev.get("status") == "done" and file_gone)
             row, created = db.upsert_download(
                 watch_id, unit, name, str(it.get("fid") or ""), size, lp,
-                force=(same_mode == "overwrite"),
+                force=(same_mode == "overwrite" or stale_done),
             )
             if created and row:
                 self.enqueue(row["id"])
                 enqueued += 1
         return {"enqueued": enqueued, "skipped": skipped, "total": total, "local_dir": local_dir}
+
+    def requeue_missing(self, watch_id: int) -> int:
+        """把「记录已完成、但本地文件已经不在」的下载重新排队（对账的一键修复）。"""
+        n = 0
+        for r in db.list_downloads(watch_id=watch_id, limit=2000):
+            path = str(r["local_path"] or "")
+            if r["status"] not in ("done", "canceled", "failed") or not path or os.path.exists(path):
+                continue
+            db.update_download(int(r["id"]), status="queued", downloaded=0, speed=0, error="",
+                               started_at="", finished_at="")
+            self.enqueue(int(r["id"]))
+            n += 1
+        return n
 
     # -------- 工作线程（多个，按「同时下载文件数」限流）
     def _loop(self) -> None:

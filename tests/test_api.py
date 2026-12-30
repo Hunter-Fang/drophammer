@@ -290,3 +290,52 @@ def test_subscription_interval_hours():
         client.delete(f"/api/subscriptions/{sid}")
     finally:
         sub_mod.fetch_list = orig
+
+
+def test_watches_carry_reconcile_snapshot(tmp_path):
+    """追更列表带四端对账快照：云端未知时不报缺失；本地缺失要报出来。"""
+    db.update_settings({"download_root": str(tmp_path), "library_root": "/自动追更"})
+    w = client.post("/api/watches", json=WATCH).json()
+    body = client.get("/api/watches").json()
+    rc = [x for x in body["watches"] if x["id"] == w["id"]][0]["reconcile"]
+    assert rc["cloud_state"] == "unknown" and rc["cloud_missing"] == []
+    assert rc["local_state"] == "ok" and rc["local_missing"] == []
+    assert rc["has_diff"] is False
+
+    gone = tmp_path / "新聊斋 (2026)" / "新聊斋 (2026) S01E01.mkv"
+    row, _ = db.upsert_download(int(w["id"]), "S01E01", gone.name, "fid", 100, str(gone))
+    db.update_download(int(row["id"]), status="done", downloaded=100)
+    rc2 = [x for x in client.get("/api/watches").json()["watches"] if x["id"] == w["id"]][0]["reconcile"]
+    assert rc2["local_missing"] == ["S01E01"] and rc2["has_diff"] is True
+
+
+def test_reconcile_refresh_reports_summary():
+    w = client.post("/api/watches", json=WATCH).json()
+    rep = client.post("/api/reconcile/refresh").json()
+    assert rep["summary"]["watches"] >= 1
+    assert "orphans" in rep and isinstance(rep["orphans"], list)
+    one = [x for x in rep["watches"] if x["id"] == w["id"]][0]
+    # 没绑夸克 → 云端未知，绝不报缺失
+    assert one["cloud_state"] == "unknown" and one["cloud_missing"] == []
+
+
+def test_repair_requires_a_target():
+    w = client.post("/api/watches", json=WATCH).json()
+    assert client.post(f"/api/watches/{w['id']}/repair", json={}).status_code == 400
+    assert client.post("/api/watches/99999/repair", json={"local": True}).status_code == 404
+
+
+def test_repair_local_requeues_missing_files_once(tmp_path):
+    """一键「重下缺失」：把文件不存在的记录重新排队；再点一次不会重复排队。"""
+    db.update_settings({"download_root": str(tmp_path), "library_root": "/自动追更"})
+    w = client.post("/api/watches", json=WATCH).json()
+    gone = tmp_path / "新聊斋 (2026)" / "新聊斋 (2026) S01E01.mkv"
+    row, _ = db.upsert_download(int(w["id"]), "S01E01", gone.name, "fid", 100, str(gone))
+    db.update_download(int(row["id"]), status="done", downloaded=100)
+
+    r1 = client.post(f"/api/watches/{w['id']}/repair", json={"local": True}).json()
+    assert r1["ok"] and r1["requeued"] == 1 and r1["run_started"] is False
+    assert db.get_download(int(row["id"]))["status"] == "queued"
+
+    r2 = client.post(f"/api/watches/{w['id']}/repair", json={"local": True}).json()
+    assert r2["requeued"] == 0          # 幂等：已经排队的不再重复入队

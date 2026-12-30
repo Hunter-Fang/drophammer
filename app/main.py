@@ -22,7 +22,7 @@ from fastapi import BackgroundTasks, Body, FastAPI, HTTPException, Query, Reques
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
 
-from . import auth, backup, config, db, douban, quark, subscription
+from . import auth, backup, config, db, douban, quark, reconcile, subscription
 from .align import align, items_from_paths, resolve
 from .episode import canonical_file_name, format_skip_units, parse_skip_text
 from .douban import DoubanError
@@ -572,6 +572,12 @@ class RunIn(BaseModel):
     dry_run: bool = True
 
 
+class RepairIn(BaseModel):
+    """对账的一键修复：cloud=按云端为准补转存（跑一次巡检），local=把本地缺失的文件重新排队。"""
+    cloud: bool = False
+    local: bool = False
+
+
 class DirIn(BaseModel):
     path: str
 
@@ -796,6 +802,7 @@ def douban_lookup(id: str = Query(...)):
 
 def _decorate_watch(w: dict) -> dict:
     w = dict(w)
+    w["reconcile"] = reconcile.for_watch(w, db.get_settings())
     saved = db.list_saved_items(w["id"])
     w["saved_count"] = len(saved)
     w["saved_units"] = [s["unit"] for s in saved]
@@ -1106,6 +1113,31 @@ def watch_run(watch_id: int, body: RunIn = Body(default_factory=RunIn)):
     t = threading.Thread(target=_bg_run, args=(watch_id, run_id, body.dry_run), daemon=True)
     t.start()
     return {"run_id": run_id, "status": "running"}
+
+
+@app.post("/api/reconcile/refresh")
+def reconcile_refresh():
+    """立即对账：实时读云端目录，返回全量差异报告与汇总。"""
+    return reconcile.report(refresh_cloud=True)
+
+
+@app.post("/api/watches/{watch_id}/repair")
+def watch_repair(watch_id: int, body: RepairIn = Body(default_factory=RepairIn)):
+    """对账的一键修复。只有用户显式点「补转存 / 重下缺失」才会动数据。"""
+    if not db.get_watch(watch_id):
+        raise HTTPException(404, "追更不存在")
+    if not (body.cloud or body.local):
+        raise HTTPException(400, "至少要选一项：cloud（补转存）或 local（重下缺失）")
+    requeued = downloader.requeue_missing(watch_id) if body.local else 0
+    run_id = None
+    if body.cloud:
+        if watcher.is_busy():
+            raise HTTPException(409, "已有巡检任务在运行，等它跑完再点")
+        run_id = db.create_run(watch_id, "manual", False)
+        threading.Thread(target=_bg_run, args=(watch_id, run_id, False), daemon=True).start()
+    if requeued:
+        db.add_log("download", "info", "重新下载缺失文件", f"追更 #{watch_id} · {requeued} 个")
+    return {"ok": True, "requeued": requeued, "run_started": run_id is not None, "run_id": run_id}
 
 
 @app.get("/api/runs")
