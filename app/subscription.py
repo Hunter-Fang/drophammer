@@ -23,6 +23,11 @@ DEFAULT_INTERVAL_HOURS = 1
 BACKOFF_BASE = 1800.0
 BACKOFF_MAX = 7200.0
 
+# 片单状态里「追更被删掉了」：不自动重建（否则开了自动加入，删掉的追更下次同步又活过来）
+STATUS_WATCH_DELETED = "watch_deleted"
+# 用户手动决定过的状态：同步时不再重新分类
+_MANUAL_STATUSES = ("added", "ignored", STATUS_WATCH_DELETED)
+
 _sync_lock = threading.Lock()
 _syncing: set[int] = set()
 
@@ -157,7 +162,7 @@ def ingest(sub: dict, items: list[dict], snapshot: dict, nickname: str) -> dict:
 
     # 重新分类已存在的行：绑定当天标记的、以前被锁成基线的，这次升级为待处理
     for row in db.list_watchlist(sid):
-        if row["status"] in ("added", "ignored"):
+        if row["status"] in _MANUAL_STATUSES:
             continue
         new_status = classify(str(row.get("marked_date") or ""), baseline_date, guard, import_history)
         if new_status != row["status"]:
@@ -259,6 +264,34 @@ def ignore(wid: int) -> dict:
         raise DoubanListError("片单条目不存在")
     db.update_watchlist_item(wid, status="ignored")
     return {"ok": True}
+
+
+def relink_orphans() -> dict:
+    """片单与追更对齐（幂等、只动数据库）：
+
+    - 片单写着「已加入」但那条追更已经不在了 → 标成「追更已删除」，不再自动重建
+    - 片单标着「追更已删除」但同豆瓣 ID 的追更又有了（手动重建）→ 改回「已加入」并挂上
+    """
+    watches = db.list_watches()
+    alive = {int(w["id"]) for w in watches}
+    by_subject = {str(w.get("douban_id") or "").strip(): int(w["id"]) for w in watches
+                  if (w.get("douban_id") or "").strip()}
+    orphans = relinked = 0
+    for it in db.list_watchlist():
+        wid = int(it.get("watch_id") or 0)
+        status = str(it.get("status") or "")
+        if status == "added" and wid not in alive:
+            db.update_watchlist_item(int(it["id"]), status=STATUS_WATCH_DELETED, watch_id=0)
+            orphans += 1
+        elif status == STATUS_WATCH_DELETED:
+            new_id = by_subject.get(str(it.get("subject_id") or "").strip())
+            if new_id:
+                db.update_watchlist_item(int(it["id"]), status="added", watch_id=new_id)
+                relinked += 1
+    if orphans or relinked:
+        db.add_log("douban", "info", "片单与追更已对齐",
+                   f"标记追更已删除 {orphans} 条 · 重新关联 {relinked} 条")
+    return {"orphans": orphans, "relinked": relinked}
 
 
 def add_all(sid: int, status: str = "waiting") -> dict:

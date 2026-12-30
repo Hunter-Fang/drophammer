@@ -1,5 +1,6 @@
 """豆瓣片单订阅：基线、增量、可见性守卫、自动建追更、退避。"""
 import time
+from datetime import date
 
 import pytest
 
@@ -203,3 +204,71 @@ def test_default_interval_is_one_hour(fake_douban):
     subscription.sync(int(sub["id"]))
     db.update_subscription(int(sub["id"]), {"last_attempt": time.time() - 3600 - 5})
     assert subscription.sync_due() == 1                      # 1 小时到点即同步
+
+
+def _add_new_wish(fake_douban, sid):
+    """先同步一次建立基线，再加一条「今天刚点」的想看并同步（走自动加入）。"""
+    fake_douban["items"] = [_item(1, "旧片", "2020-01-01")]
+    sub = subscription.create_subscription("ahbei")
+    subscription.sync(int(sub["id"]))
+    fake_douban["items"].append(_item(2, "新片", date.today().isoformat()))
+    _resync(sub["id"])
+    subscription.sync(int(sub["id"]))
+    return sub
+
+
+def test_deleting_watch_marks_watchlist_item(fake_douban):
+    """删掉追更后，片单那条不能再停在「已加入」（否则永远对不上）。"""
+    sub = _add_new_wish(fake_douban, 2)
+    item = [r for r in db.list_watchlist(int(sub["id"])) if r["subject_id"] == "2"][0]
+    assert item["status"] == "added" and item["watch_id"]
+    db.delete_watch(int(item["watch_id"]))
+    fresh = db.get_watchlist_item(int(item["id"]))
+    assert fresh["status"] == subscription.STATUS_WATCH_DELETED
+    assert fresh["watch_id"] == 0
+
+
+def test_relink_orphan_when_watch_recreated(fake_douban):
+    """同豆瓣 ID 的追更又建起来了（手动重建）：片单自动改回「已加入」。"""
+    sub = _add_new_wish(fake_douban, 2)
+    item = [r for r in db.list_watchlist(int(sub["id"])) if r["subject_id"] == "2"][0]
+    db.delete_watch(int(item["watch_id"]))
+    w = db.create_watch({"title": "新片", "douban_id": "2", "target_dir": "/x"})
+    out = subscription.relink_orphans()
+    fresh = db.get_watchlist_item(int(item["id"]))
+    assert fresh["status"] == "added" and fresh["watch_id"] == int(w["id"])
+    assert out["relinked"] >= 1
+
+
+def test_relink_marks_legacy_orphan(fake_douban):
+    """历史遗留：片单写着「已加入」但追更早就不在了 → 对齐时标成「追更已删除」。"""
+    fake_douban["items"] = [_item(1, "旧片", "2020-01-01")]
+    sub = subscription.create_subscription("ahbei")
+    subscription.sync(int(sub["id"]))
+    row = db.list_watchlist(int(sub["id"]))[0]
+    db.update_watchlist_item(int(row["id"]), status="added", watch_id=999)   # 指向不存在的追更
+    out = subscription.relink_orphans()
+    assert db.get_watchlist_item(int(row["id"]))["status"] == subscription.STATUS_WATCH_DELETED
+    assert out["orphans"] == 1
+
+
+def test_watch_deleted_is_not_auto_rebuilt(fake_douban):
+    """开了「新想看自动加入追更」也不会把删掉的追更重新建回来。"""
+    sub = _add_new_wish(fake_douban, 2)
+    item = [r for r in db.list_watchlist(int(sub["id"])) if r["subject_id"] == "2"][0]
+    db.delete_watch(int(item["watch_id"]))
+    before = len(db.list_watches())
+    _resync(sub["id"])
+    res = subscription.sync(int(sub["id"]))
+    assert db.get_watchlist_item(int(item["id"]))["status"] == subscription.STATUS_WATCH_DELETED
+    assert len(db.list_watches()) == before
+    assert res["auto_added"] == 0
+
+
+def test_watch_deleted_can_be_re_added_by_hand(fake_douban):
+    """「追更已删除」的条目仍然可以手动重新加入。"""
+    sub = _add_new_wish(fake_douban, 2)
+    item = [r for r in db.list_watchlist(int(sub["id"])) if r["subject_id"] == "2"][0]
+    db.delete_watch(int(item["watch_id"]))
+    out = subscription.promote(int(item["id"]))
+    assert out["ok"] and db.get_watchlist_item(int(item["id"]))["status"] == "added"

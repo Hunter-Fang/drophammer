@@ -838,6 +838,7 @@ def watch_create(body: WatchIn):
     if not data["keywords"].strip():
         data["keywords"] = data["title"].strip()
     w = db.create_watch(data)
+    subscription.relink_orphans()          # 手动建的追更若与片单同豆瓣 ID，自动重新关联
     return _decorate_watch(w)
 
 
@@ -848,6 +849,7 @@ def watch_update(watch_id: int, body: WatchPatch):
     patch = {k: v for k, v in body.model_dump().items() if v is not None}
     data = _validate_watch_payload(patch)
     w = db.update_watch(watch_id, data)
+    subscription.relink_orphans()          # 改了豆瓣 ID 也要重新对齐片单
     return _decorate_watch(w)  # type: ignore[arg-type]
 
 
@@ -919,6 +921,7 @@ def watch_delete(watch_id: int, scope: str = "record"):
         _delete_local_dir(w, settings, notes)
 
     db.delete_watch(watch_id)
+    subscription.relink_orphans()
     with db.connect() as conn:
         conn.execute("DELETE FROM downloads WHERE watch_id = ?", (watch_id,))
     db.add_log("system", "info", f"追更已删除：{w['title']}",
@@ -1015,6 +1018,7 @@ def _bg_run(watch_id: int, run_id: int, dry_run: bool, trigger: str = "manual") 
 
 @app.get("/api/subscriptions")
 def subscriptions_list():
+    subscription.relink_orphans()          # 片单与追更对齐（幂等）
     subs = db.list_subscriptions()
     for sub in subs:
         sub["counts"] = db.watchlist_counts(int(sub["id"]))
@@ -1069,6 +1073,7 @@ def subscriptions_sync(sid: int):
 
 @app.get("/api/watchlist")
 def watchlist_list(subscription_id: int = 0, status: str = ""):
+    subscription.relink_orphans()          # 片单与追更对齐（幂等）
     rows = db.list_watchlist(subscription_id or None, status)
     titles = {int(w["id"]): w["title"] for w in db.list_watches()}
     for r in rows:

@@ -529,6 +529,12 @@ def delete_watch(watch_id: int) -> None:
         conn.execute("DELETE FROM watches WHERE id = ?", (watch_id,))
         conn.execute("DELETE FROM saved_items WHERE watch_id = ?", (watch_id,))
         conn.execute("DELETE FROM runs WHERE watch_id = ?", (watch_id,))
+        # 片单对齐：追更没了，关联条目不能再停在「已加入」（那会永远对不上）
+        conn.execute(
+            "UPDATE douban_watchlist SET status = 'watch_deleted', watch_id = 0, updated_at = ? "
+            "WHERE watch_id = ? AND status = 'added'",
+            (now_iso(), watch_id),
+        )
 
 
 def reset_watch_progress(watch_id: int, clear_target_fid: bool = False) -> dict:
