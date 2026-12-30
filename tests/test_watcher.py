@@ -40,11 +40,13 @@ class FakeSource:
 
 class FakeQuark:
     instances = []
-    names = ["S01E01.mkv", "S01E02.mkv", "S01E03.mkv"]
+    names = ["S01E01.mkv", "S01E02.mkv", "S01E03.mkv"]     # list_paths_recursive：目录里已有的
+    dir_listing: list[str] = []                              # list_dir：转存之后目录里的
 
     def __init__(self, cookie=""):
         self.cookie = cookie
         self.save_calls = []
+        self.renamed = []
         FakeQuark.instances.append(self)
 
     def account_info(self):
@@ -58,6 +60,15 @@ class FakeQuark:
 
     def resolve_dir(self, path):
         return "target-fid"
+
+    def list_dir(self, pdir_fid="0", max_pages=30):
+        # 目标目录「当前」的文件（转存之后的内容），供统一命名时按名字找 fid
+        return [{"file_name": n, "fid": "fid-" + n, "dir": False, "size": 100}
+                for n in FakeQuark.dir_listing]
+
+    def rename_file(self, fid, new_name):
+        self.renamed.append((fid, new_name))
+        return True
 
     def list_paths_recursive(self, fid, **kw):
         return list(self.names), False
@@ -258,3 +269,72 @@ def test_oversized_episode_count_candidate_is_skipped(monkeypatch):
     d = run["detail"]
     assert d["plan"]["saves"] == []
     assert any("集数远超豆瓣标注" in c["skip_reason"] for c in d["plan"]["candidates"])
+
+
+def test_cross_share_naming_is_aligned_before_planning(monkeypatch):
+    """已存 1~5 集（集号命名），新分享整季按日期命名：靠首播日期 + 日更规律对齐，只补 6 集之后。"""
+    src = FakeSource(results=[
+        SourceItem(id="date", title="天赋（2026）更新至12集", snippet="", created_at="2026-12-28T00:00:00Z"),
+    ])
+    monkeypatch.setattr("app.watcher.get_source", lambda: src)
+    monkeypatch.setattr("app.watcher.QuarkClient", FakeQuark)
+
+    class DateShareQuark(FakeQuark):
+        def share_tree(self, pwd_id, stoken, title="", **kw):
+            files = [ShareFile(fid=f"f{d}", fid_token=f"t{d}", name=f"2026.12.{d:02d}.mp4",
+                               path=f"2026.12.{d:02d}.mp4", parent_fid="0", size=1 << 30)
+                     for d in range(5, 13)]
+            return SimpleNamespace(files=files, title=title, truncated=False, dirs_scanned=1)
+
+    monkeypatch.setattr("app.watcher.QuarkClient", DateShareQuark)
+    w = make_watch(title="天赋", keywords="天赋", target_dir="/x",
+                   expected_episodes=12, pubdate="20261205")
+    db.save_account("fake-cookie-string", "测试号", "u-1")
+    # 目录里已经有 1~5 集（用集号命名）
+    DateShareQuark.names = ["01.mp4", "02.mp4", "03.mp4", "04.mp4", "05.mp4"]
+    run = Watcher().run_watch(w["id"], dry_run=True)
+    d = run["detail"]
+    assert d["align"]["step_days"] == 1
+    units = [s["unit"] for s in d["plan"]["saves"]]
+    assert units == ["S01E06", "S01E07", "S01E08"]      # 分享只到 12-12（第 8 集）
+    # 学到的对齐关系落库，下次直接复用
+    assert db.list_aliases(w["id"])["D20261205"] == "S01E01"
+
+
+def test_saved_files_are_renamed_to_canonical_names(monkeypatch):
+    """转存后把网盘里的文件改成规范名，两边命名统一。"""
+    src = FakeSource(results=[
+        SourceItem(id="c1", title="新聊斋 (2026) 4K 60FPS 高亮 [更新28集]", snippet="",
+                   created_at="2026-12-27T06:29:19.000Z"),
+    ])
+    monkeypatch.setattr("app.watcher.get_source", lambda: src)
+    monkeypatch.setattr("app.watcher.QuarkClient", FakeQuark)
+    w = make_watch()
+    db.save_account("fake-cookie-string", "测试号", "u-1")
+    FakeQuark.names = []
+    FakeQuark.dir_listing = [f.name for f in fixture_files()]
+    run = Watcher().run_watch(w["id"], dry_run=False)
+    assert run["status"] == "ok", run["message"]
+    fq = FakeQuark.instances[-1]
+    # 目录里的新文件会被改成「剧名 (年份) SxxEyy」
+    renamed = dict((fid, new) for fid, new in fq.renamed)
+    assert renamed, "应该发生改名"
+    assert all("新聊斋 (2026) S01E" in new for new in renamed.values())
+    assert run["detail"]["rename"]["renamed"] >= 1
+
+
+def test_rename_can_be_switched_off(monkeypatch):
+    src = FakeSource(results=[
+        SourceItem(id="c1", title="新聊斋 (2026) 4K 60FPS 高亮 [更新28集]", snippet="",
+                   created_at="2026-12-27T06:29:19.000Z"),
+    ])
+    monkeypatch.setattr("app.watcher.get_source", lambda: src)
+    monkeypatch.setattr("app.watcher.QuarkClient", FakeQuark)
+    db.update_settings({"rename_after_save": False})
+    w = make_watch()
+    db.save_account("fake-cookie-string", "测试号", "u-1")
+    FakeQuark.names = []
+    FakeQuark.dir_listing = [f.name for f in fixture_files()]
+    run = Watcher().run_watch(w["id"], dry_run=False)
+    assert FakeQuark.instances[-1].renamed == []
+    assert "rename" not in run["detail"]

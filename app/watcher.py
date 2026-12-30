@@ -14,7 +14,8 @@ import re
 import threading
 
 from . import config, db, douban
-from .episode import parse_title_progress, title_matches_subject, year_matches
+from .align import align, items_from_paths, resolve
+from .episode import canonical_file_name, parse_title_progress, title_matches_subject, year_matches
 from .planner import (
     Candidate,
     Existing,
@@ -28,6 +29,42 @@ _MB = 1024 * 1024
 # 单集体积下限的参考码率：低于 150 kbps 的「剧集」基本是短剧/引流片段/样片。
 _MIN_BITRATE_BPS = 150_000
 _DEFAULT_MIN_BYTES = {"movie": 200 * _MB, "tv": 20 * _MB}
+
+
+def rename_saved_files(quark, watch: dict, to_fid: str, entries: list[tuple[str, str]]) -> dict:
+    """转存后把网盘里的文件改成规范名（剧名 (年份) S01E01.mkv），两边命名统一。
+
+    只改我们刚转存进去的文件；目标名已存在或找不到文件就跳过，接口失败也只是记数，不影响转存结果。
+    """
+    out = {"renamed": 0, "skipped": 0, "failed": 0}
+    if not entries:
+        return out
+    try:
+        listing = quark.list_dir(to_fid)
+    except Exception:  # noqa: BLE001
+        return out
+    by_name = {str(it.get("file_name") or ""): str(it.get("fid") or "")
+               for it in listing if not it.get("dir")}
+    names = set(by_name)
+    title = str(watch.get("title") or "")
+    year = str(watch.get("year") or "")
+    for name, unit in entries:
+        new_name = canonical_file_name(title, year, unit, name)
+        if new_name == name:
+            continue
+        fid = by_name.get(name)
+        if not fid or new_name in names:
+            out["skipped"] += 1
+            continue
+        if quark.rename_file(fid, new_name):
+            out["renamed"] += 1
+            names.discard(name)
+            names.add(new_name)
+            by_name[new_name] = fid
+            by_name.pop(name, None)
+        else:
+            out["failed"] += 1
+    return out
 
 
 class BusyError(Exception):
@@ -142,7 +179,7 @@ class Watcher:
         只在三项都缺时请求一次；失败不影响巡检（退回只用片名匹配、不设体积/集数门槛）。
         """
         sid = (watch.get("douban_id") or "").strip()
-        if not sid or watch.get("aliases") or watch.get("expected_episodes") or watch.get("duration_minutes"):
+        if not sid or watch.get("aliases") or watch.get("expected_episodes") or watch.get("duration_minutes") or watch.get("pubdate"):
             return watch
         if config.env("DOUBAN_ENRICH", "1") == "0":
             return watch
@@ -154,6 +191,7 @@ class Watcher:
             "aliases": "，".join(info.get("aliases") or []),
             "expected_episodes": int(info.get("episodes_count") or 0),
             "duration_minutes": int(info.get("duration_minutes") or 0),
+            "pubdate": str(info.get("pubdate") or ""),
         }
         if not any(patch.values()):
             return watch
@@ -317,13 +355,14 @@ class Watcher:
         # ---------- 4. 读取目标目录现状
         existing = Existing()
         existing_source = "none"
+        existing_paths: list[str] = []
         target_dir = watch["target_dir"].strip()
         if bound and target_dir:
             try:
                 fid = quark.resolve_dir(target_dir) or ""
                 if fid:
                     paths, truncated = quark.list_paths_recursive(fid)
-                    existing = existing_from_paths(paths, plan_kind, int(watch["season"] or 1))
+                    existing_paths = list(paths)
                     existing_source = "quark"
                     detail["target_fid"] = fid
                     detail["existing_files"] = len(paths)
@@ -351,6 +390,49 @@ class Watcher:
             existing = Existing()
         detail["existing_source"] = existing_source
 
+        # ---------- 4.5 跨分享命名对齐
+        # 同一集在不同分享里命名不同（集号 vs 日期、季号写法、上/下、目录里解析不出集号），
+        # 不对齐就会被判成「缺」而重复转存。这里把已存文件与候选文件放在一起找规律。
+        default_season = int(watch["season"] or 1)
+        items = items_from_paths(existing_paths, plan_kind, default_season, "existing")
+        for c in scanned:
+            items += items_from_paths([f.path for f in c.files], plan_kind, default_season, c.candidate_id)
+        stored_aliases = db.list_aliases(int(watch["id"]))
+        align_res = align(
+            items,
+            default_season=default_season,
+            pubdate=str(watch.get("pubdate") or ""),
+            expected_episodes=int(watch.get("expected_episodes") or 0),
+            stored_aliases=stored_aliases,
+            stored_mode=str(watch.get("unit_mode") or ""),
+        )
+        learned_new = [(a, c, why) for a, c, why in align_res.learned if a not in stored_aliases]
+        if learned_new:
+            db.save_aliases(int(watch["id"]), learned_new)
+        if not (watch.get("unit_mode") or ""):
+            db.update_watch(int(watch["id"]), {"unit_mode": align_res.mode})
+        detail["align"] = {
+            "mode": align_res.mode,
+            "anchors": align_res.anchors[:12],
+            "step_days": align_res.step_days,
+            "learned": [{"alias": a, "canonical": c, "why": w} for a, c, w in align_res.learned[:40]],
+            "unaligned": align_res.unaligned[:40],
+            "notes": align_res.notes[:10],
+        }
+
+        saved_units = db.saved_units(int(watch["id"]))
+        if existing_source == "quark":
+            existing = existing_from_paths(existing_paths, plan_kind, default_season, align=align_res)
+            # 我们亲手转存过的记录也是权威：目录里命名解析不出来时靠它认回来
+            for unit in saved_units:
+                existing.units.add(resolve(unit, align_res))
+            existing.has_video = existing.has_video or plan_kind == "movie"
+        elif existing_source in ("none", "local", "error") and saved_units:
+            units = {resolve(u, align_res) for u in saved_units}
+            existing = Existing(units=units,
+                                has_video=(plan_kind == "movie" and "MOVIE" in units),
+                                names=set())
+
         # ---------- 5. 规划
         plan = build_plan(
             kind=plan_kind,
@@ -363,6 +445,7 @@ class Watcher:
             max_saves=int(watch["max_saves_per_run"] or 0),
             expected_episodes=int(watch.get("expected_episodes") or 0),
             min_file_bytes=min_file_bytes(plan_kind, int(watch.get("duration_minutes") or 0)),
+            align=align_res,
         )
         plan_dict = plan.to_dict()
         detail["plan"] = plan_dict
@@ -401,6 +484,7 @@ class Watcher:
         exec_detail = {"saved": [], "failed": [], "groups": len(groups)}
         saved_count = 0
         notes: list[str] = []
+        saved_entries: list[tuple[str, str]] = []
 
         # 每个 pwd_id 的 stoken / 标题
         cand_by_pwd = {c.pwd_id: c for c in scanned}
@@ -434,6 +518,7 @@ class Watcher:
                         )
                         exec_detail["saved"].append({"unit": e.unit, "file": e.file.name,
                                                      "title": cand.title, "url": cand.share_url})
+                        saved_entries.append((e.file.name, e.unit))
                     saved_count += len(chunk)
                 except QuarkApiError as e:
                     for en in chunk:
@@ -441,6 +526,12 @@ class Watcher:
                             {"unit": en.unit, "file": en.file.name, "error": str(e)})
                     errors.append(f"转存失败（目录 {parent_fid}，{len(chunk)} 个文件）: {e}")
         detail["execution"] = exec_detail
+        # 转存后统一命名：网盘与本地用同一套名字，以后增量比对不再依赖分享怎么命名
+        if saved_entries and settings.get("rename_after_save", True):
+            rn = rename_saved_files(quark, watch, to_fid, saved_entries)
+            detail["rename"] = rn
+            if rn["renamed"] or rn["failed"] or rn["skipped"]:
+                notes.append(f"统一命名：改名 {rn['renamed']} 个，跳过 {rn['skipped']} 个，失败 {rn['failed']} 个")
         if notes:
             detail["plan"]["notes"].extend(notes)
 

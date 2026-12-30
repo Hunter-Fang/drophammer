@@ -50,6 +50,8 @@ CREATE TABLE IF NOT EXISTS watches (
     season INTEGER NOT NULL DEFAULT 1,
     keywords TEXT NOT NULL DEFAULT '',
     aliases TEXT NOT NULL DEFAULT '',
+    unit_mode TEXT NOT NULL DEFAULT '',
+    pubdate TEXT NOT NULL DEFAULT '',
     expected_episodes INTEGER NOT NULL DEFAULT 0,
     duration_minutes INTEGER NOT NULL DEFAULT 0,
     cover_url TEXT NOT NULL DEFAULT '',
@@ -69,6 +71,14 @@ CREATE TABLE IF NOT EXISTS watches (
     last_message TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL DEFAULT '',
     updated_at TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS unit_aliases (
+    watch_id INTEGER NOT NULL,
+    alias_unit TEXT NOT NULL,
+    canonical_unit TEXT NOT NULL,
+    source TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (watch_id, alias_unit)
 );
 CREATE TABLE IF NOT EXISTS saved_items (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -192,6 +202,8 @@ def init_db() -> None:
             "aliases": "TEXT NOT NULL DEFAULT ''",
             "expected_episodes": "INTEGER NOT NULL DEFAULT 0",
             "duration_minutes": "INTEGER NOT NULL DEFAULT 0",
+            "unit_mode": "TEXT NOT NULL DEFAULT ''",
+            "pubdate": "TEXT NOT NULL DEFAULT ''",
         }.items():
             if col not in cols:
                 conn.execute(f"ALTER TABLE watches ADD COLUMN {col} {ddl}")
@@ -391,13 +403,13 @@ def count_sessions() -> int:
 
 WATCH_FIELDS = [
     "title", "douban_id", "year", "kind", "season", "keywords", "aliases", "expected_episodes",
-    "duration_minutes", "cover_url", "target_dir", "target_fid",
+    "duration_minutes", "unit_mode", "pubdate", "cover_url", "target_dir", "target_fid",
     "include_words", "exclude_words", "quality_pref", "max_candidates", "max_saves_per_run",
     "allow_archive", "auto_save", "enabled", "interval_minutes",
 ]
 WATCH_DEFAULTS: dict[str, Any] = {
     "title": "", "douban_id": "", "year": "", "kind": "tv", "season": 1, "keywords": "", "aliases": "",
-    "expected_episodes": 0, "duration_minutes": 0, "cover_url": "",
+    "expected_episodes": 0, "duration_minutes": 0, "unit_mode": "", "pubdate": "", "cover_url": "",
     "target_dir": "", "target_fid": "", "include_words": "", "exclude_words": "",
     "quality_pref": "auto", "max_candidates": 4, "max_saves_per_run": 30,
     "allow_archive": 0, "auto_save": 0, "enabled": 1, "interval_minutes": 360,
@@ -418,7 +430,8 @@ def _clean_watch(data: dict) -> dict:
                     v = 0
             elif f in ("allow_archive", "auto_save", "enabled"):
                 v = 1 if v in (True, 1, "1", "true", "True", "on") else 0
-            elif f in ("title", "douban_id", "year", "kind", "keywords", "aliases", "cover_url",
+            elif f in ("title", "douban_id", "year", "kind", "keywords", "aliases", "unit_mode",
+                       "pubdate", "cover_url",
                        "target_dir", "target_fid", "include_words", "exclude_words", "quality_pref"):
                 v = str(v if v is not None else "").strip()
             out[f] = v
@@ -548,6 +561,30 @@ def upsert_saved_item(watch_id: int, unit: str, season: int | None, episode: int
             "quality=excluded.quality, size=excluded.size, saved_at=excluded.saved_at",
             (watch_id, unit, season, episode, file_name, share_url, candidate_title, quality, size, now_iso()),
         )
+
+
+def list_aliases(watch_id: int) -> dict[str, str]:
+    """这条追更学到的「别名单元 -> canonical 单元」。"""
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT alias_unit, canonical_unit FROM unit_aliases WHERE watch_id = ?", (watch_id,)
+        ).fetchall()
+    return {str(r["alias_unit"]): str(r["canonical_unit"]) for r in rows}
+
+
+def save_aliases(watch_id: int, pairs: list[tuple[str, str, str]]) -> int:
+    """记下新学到的对齐关系（已存在的不覆盖）。返回新增条数。"""
+    if not pairs:
+        return 0
+    ts = now_iso()
+    added = 0
+    with connect() as conn:
+        for alias, canonical, source in pairs:
+            cur = conn.execute(
+                "INSERT OR IGNORE INTO unit_aliases (watch_id, alias_unit, canonical_unit, source, created_at) "
+                "VALUES (?,?,?,?,?)", (watch_id, alias, canonical, (source or "")[:120], ts))
+            added += cur.rowcount
+    return added
 
 
 def list_saved_items(watch_id: int) -> list[dict]:

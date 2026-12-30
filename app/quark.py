@@ -601,6 +601,19 @@ class QuarkClient:
         self._check(data, "删除网盘文件")
         return str((data.get("data") or {}).get("task_id") or "")
 
+    def rename_file(self, fid: str, new_name: str) -> bool:
+        """改网盘里的文件名。接口是网页端非公开的，失败时返回 False（调用方记日志即可，不影响转存）。"""
+        try:
+            data = self._post_json(
+                f"{DRIVE}/1/clouddrive/file/rename",
+                params={"pr": "ucpro", "fr": "pc", "uc_param_str": ""},
+                json={"fid": str(fid), "file_name": new_name},
+            )
+            self._check(data, "重命名网盘文件")
+        except (QuarkApiError, UpstreamError):
+            return False
+        return True
+
     # ---------- 下载
     def download_info(self, fids: list[str]) -> dict[str, dict]:
         """拿文件的下载直链：POST /1/clouddrive/file/download → data[{fid, download_url, size}]。

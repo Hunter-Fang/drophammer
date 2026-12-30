@@ -23,6 +23,8 @@ from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
 
 from . import auth, backup, config, db, douban, quark
+from .align import align, items_from_paths, resolve
+from .episode import canonical_file_name
 from .douban import DoubanError
 from .downloader import (
     DownloadError,
@@ -1002,7 +1004,8 @@ def settings_put(patch: dict[str, Any] = Body(...)):
     for k, v in patch.items():
         if k not in allowed:
             continue
-        if k in ("auto_create_dir", "default_auto_save", "year_strict", "download_auto", "csrf_protect"):
+        if k in ("auto_create_dir", "default_auto_save", "year_strict", "download_auto", "csrf_protect",
+                 "rename_after_save"):
             clean[k] = bool(v)
         elif k in ("search_pages", "scan_candidates", "default_interval_minutes",
                    "default_max_candidates", "default_max_saves", "download_retries"):
@@ -1130,6 +1133,57 @@ def downloads_cancel(dl_id: int):
     if not downloader.cancel(dl_id):
         raise HTTPException(400, "任务不在排队/下载中，无法取消")
     return {"ok": True}
+
+
+@app.post("/api/watches/{watch_id}/normalize-names")
+def watch_normalize_names(watch_id: int):
+    """把目标目录里已有的文件改成规范名（剧名 (年份) S01E01.mkv）。
+
+    用于把历史命名一次对齐：以后不管分享怎么改名，网盘与本地都是同一套名字。
+    """
+    w = db.get_watch(watch_id)
+    if not w:
+        raise HTTPException(404, "追更不存在")
+    client = _bound_client()
+    fid = (w.get("target_fid") or "").strip() or (client.resolve_dir(w["target_dir"]) or "")
+    if not fid:
+        raise HTTPException(400, "夸克目标目录还不存在")
+    kind = "movie" if w.get("kind") == "movie" else "tv"
+    season = int(w.get("season") or 1)
+    items = items_from_paths(client.list_paths_recursive(fid)[0], kind, season, "existing")
+    res = align(items, default_season=season, pubdate=str(w.get("pubdate") or ""),
+                expected_episodes=int(w.get("expected_episodes") or 0),
+                stored_aliases=db.list_aliases(watch_id),
+                stored_mode=str(w.get("unit_mode") or ""))
+    by_path = {it.path: it for it in items}
+    entries = []
+    for it in client.list_dir(fid):
+        if it.get("dir"):
+            continue
+        name = str(it.get("file_name") or "")
+        item = by_path.get(name)
+        if not item:
+            continue
+        canonical = canonical_file_name(str(w.get("title") or ""), str(w.get("year") or ""),
+                                       resolve(item.unit, res), name)
+        if canonical != name:
+            entries.append((str(it.get("fid") or ""), name, canonical))
+    existing_names = {str(it.get("file_name") or "") for it in client.list_dir(fid)}
+    renamed, skipped, failed = 0, 0, 0
+    for file_fid, old, new in entries:
+        if new in existing_names:
+            skipped += 1
+            continue
+        if client.rename_file(file_fid, new):
+            renamed += 1
+            existing_names.discard(old)
+            existing_names.add(new)
+        else:
+            failed += 1
+    db.add_log("system", "info" if not failed else "warn", f"统一命名：{w['title']}",
+               f"改名 {renamed} 个，跳过 {skipped} 个，失败 {failed} 个")
+    return {"ok": True, "renamed": renamed, "skipped": skipped, "failed": failed,
+            "notes": res.notes[:5]}
 
 
 @app.post("/api/watches/{watch_id}/download")

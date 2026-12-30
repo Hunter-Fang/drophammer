@@ -97,6 +97,15 @@ def _abstract(sid: str) -> dict | None:
     return data["subject"]
 
 
+def _pubdate(d) -> str:
+    """首播日期（YYYYMMDD）：跨分享命名对齐时当「第 1 集」的锚点。"""
+    for raw in (d.get("pubdate") or []):
+        m = re.search(r"(\d{4})-(\d{2})-(\d{2})", str(raw))
+        if m:
+            return f"{m.group(1)}{m.group(2)}{m.group(3)}"
+    return ""
+
+
 def _duration_minutes(durations) -> int | None:
     """豆瓣 durations 形如 ['65分钟'] / ['45分钟'] / ['120分钟']；取第一个能解析的。"""
     for raw in durations or []:
@@ -140,6 +149,7 @@ def _from_rexxar(sid: str, d: dict) -> dict:
         "episodes_count": episodes,
         "aliases": _aliases(d),
         "duration_minutes": _duration_minutes(d.get("durations")),
+        "pubdate": _pubdate(d),
         "types": genres,
         "url": f"https://movie.douban.com/subject/{sid}/",
         "cover": cover,

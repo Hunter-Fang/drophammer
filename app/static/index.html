@@ -533,6 +533,7 @@ footer.foot{color:var(--ink-3);font-size:var(--fs-12);text-align:center;margin-t
         <div class="mt-3">
           <div class="tog-row"><div class="desc"><b>自动创建目标目录</b><span>夸克里没有这个目录时自动创建</span></div><button class="switch" id="s-auto-create" role="switch" aria-checked="false" aria-label="自动创建目标目录" onclick="toggleSwitch(this)"></button></div>
           <div class="tog-row"><div class="desc"><b>年份严格匹配</b><span>候选标题年份与条目不符则排除</span></div><button class="switch" id="s-year-strict" role="switch" aria-checked="false" aria-label="年份严格匹配" onclick="toggleSwitch(this)"></button></div>
+          <div class="tog-row"><div class="desc"><b>转存后统一命名</b><span>把网盘里刚转存的文件改成「剧名 (年份) S01E01.mkv」，和本地下载用同一套名字；以后不管分享怎么命名，增量比对都不会重复下</span></div><button class="switch" id="s-rename" role="switch" aria-checked="false" aria-label="转存后统一命名" onclick="toggleSwitch(this)"></button></div>
           <div class="tog-row"><div class="desc"><b>新追更默认开启自动转存</b><span>关：定时只检查，等你手动点「追更」</span></div><button class="switch" id="s-auto-save" role="switch" aria-checked="false" aria-label="新追更默认开启自动转存" onclick="toggleSwitch(this)"></button></div>
         </div>
         </div>
@@ -1392,7 +1393,8 @@ function renderWatches(){
         '<div class="row"><button type="button" class="btn" aria-label="预览 ' + esc(w.title) + '" ' + (running ? "disabled" : "") + ' onclick="startRun(' + Number(w.id) + ', true)">' + (running ? "巡检中" : "预览") + "</button>" +
         '<button type="button" class="btn primary" aria-label="追更 ' + esc(w.title) + '" ' + (running ? "disabled" : "") + ' onclick="startRun(' + Number(w.id) + ', false)">追更</button></div>' +
         '<div class="row"><button type="button" class="btn sm" aria-label="下载 ' + esc(w.title) + '" onclick="downloadWatch(' + Number(w.id) + ')">下载</button>' +
-        '<button type="button" class="btn sm" aria-label="编辑 ' + esc(w.title) + '" onclick="openEditor(' + Number(w.id) + ')">编辑</button></div>' +
+        '<button type="button" class="btn sm" aria-label="编辑 ' + esc(w.title) + '" onclick="openEditor(' + Number(w.id) + ')">编辑</button>' +
+        '<button type="button" class="btn sm" aria-label="统一命名 ' + esc(w.title) + '" onclick="normalizeNames(' + Number(w.id) + ')">命名</button></div>' +
         '<div class="row"><button type="button" class="btn sm ghost" aria-label="' + (w.enabled ? "暂停 " : "启用 ") + esc(w.title) + '" onclick="toggleEnabled(' + Number(w.id) + ')">' + (w.enabled ? "暂停" : "启用") + '</button>' +
         '<button type="button" class="btn sm ghost" aria-label="重置 ' + esc(w.title) + '" onclick="openResetModal(' + Number(w.id) + ')">重置</button>' +
         '<button type="button" class="btn sm ghost err-text" aria-label="删除 ' + esc(w.title) + '" onclick="openDeleteModal(' + Number(w.id) + ')">删除</button></div>' +
@@ -1400,6 +1402,21 @@ function renderWatches(){
     "</div>";
   }).join("") + "</div>";
   fxEnter(box.querySelectorAll(".witem"));
+}
+async function normalizeNames(id){
+  var w = S.watches.filter(function(x){ return x.id === id; })[0];
+  if (!w) return;
+  var ok = await confirmDialog({
+    title: "把「" + w.title + "」网盘目录里的文件改成规范名？",
+    text: "只改文件名，不动内容；目标名已存在的会跳过，接口失败也不影响文件。",
+    okText: "开始改名"
+  });
+  if (!ok) return;
+  try {
+    var r = await api("/api/watches/" + id + "/normalize-names", { method: "POST" });
+    toast("改名 " + r.renamed + " 个，跳过 " + r.skipped + " 个" + (r.failed ? "，失败 " + r.failed + " 个" : ""), r.failed ? "error" : "ok");
+    await refreshAll();
+  } catch(e){ if (!(e && e.silent)) toast(e.message, "error"); }
 }
 async function toggleEnabled(id){
   var w = S.watches.filter(function(x){ return x.id === id; })[0];
@@ -1757,6 +1774,24 @@ function renderRun(r){
       }).join("");
       h.push('<div class="sec-t">候选资源（按补缺能力排序）</div><div class="scroll-x"><table class="tbl"><thead><tr><th>分享</th><th>补缺 / 总集</th><th>清晰度</th><th>说明</th></tr></thead><tbody>' + crows + "</tbody></table></div>");
     }
+  }
+  if (d.align){
+    var al = d.align;
+    h.push('<div class="sec-t">命名对齐</div><div class="kv">制式 ' + (al.mode === "date" ? "日期" : "集号") +
+      (al.step_days ? " · 播出节奏 " + al.step_days + " 天/集" : "") +
+      ((al.anchors || []).length ? " · 锚点 " + al.anchors.length + " 个" : "") + "</div>");
+    if ((al.learned || []).length){
+      h.push('<details class="fold"><summary>学到的对齐关系（' + al.learned.length + "）</summary><div class='small muted mt-1'>" +
+        esc(al.learned.map(function(x){ return x.alias + " → " + x.canonical; }).join("、")) + "</div></details>");
+    }
+    if ((al.unaligned || []).length){
+      h.push('<div class="notice warn mt-2">对不上号 ' + al.unaligned.length + " 个（未转存）：" + esc(al.unaligned.join("、")) + "</div>");
+    }
+    (al.notes || []).forEach(function(n){ h.push('<div class="kv">' + esc(n) + "</div>"); });
+  }
+  if (d.rename){
+    h.push('<div class="kv">统一命名：改名 ' + (d.rename.renamed || 0) + " 个 · 跳过 " + (d.rename.skipped || 0) +
+      " 个 · 失败 " + (d.rename.failed || 0) + " 个</div>");
   }
   if (d.download){
     var dl = d.download;
@@ -2181,6 +2216,7 @@ async function loadSettings(){
     $("s-max-saves").value = s.default_max_saves;
     $("s-exclude").value = s.default_exclude_words || "";
     sw("s-auto-create", s.auto_create_dir); sw("s-year-strict", s.year_strict); sw("s-auto-save", s.default_auto_save);
+    sw("s-rename", s.rename_after_save);
     $("s-dl-root").value = s.download_root || "";
     $("s-dl-same").value = s.download_same_name || "skip";
     $("s-dl-reserve").value = s.download_reserve_gb;
@@ -2214,6 +2250,7 @@ async function saveSettings(){
     default_max_saves: parseInt($("s-max-saves").value || "30", 10),
     default_exclude_words: $("s-exclude").value.trim(),
     auto_create_dir: isOn("s-auto-create"), year_strict: isOn("s-year-strict"), default_auto_save: isOn("s-auto-save"),
+    rename_after_save: isOn("s-rename"),
     download_root: $("s-dl-root").value.trim(),
     download_same_name: $("s-dl-same").value,
     download_reserve_gb: parseInt($("s-dl-reserve").value || "0", 10),

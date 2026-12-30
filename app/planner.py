@@ -15,6 +15,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
+from .align import AlignResult, resolve
 from .episode import (
     MediaInfo,
     PART_ORDER,
@@ -78,6 +79,7 @@ class PreparedCandidate:
     movie_options: list[Entry]                   # kind=movie 时的候选正片
     units: set[str]                              # 该候选可提供的全部单元
     skip_reason: str = ""
+    unaligned_skipped: int = 0                   # 因对不上号被跳过的文件数
 
 
 def _entry(file: ShareFile, mi: MediaInfo, unit: str, pref: str, cand: Candidate) -> Entry:
@@ -103,12 +105,13 @@ def _better(a: Entry, b: Entry | None) -> bool:
 
 def prepare_candidate(kind: str, default_season: int, pref: str, allow_archive: bool,
                       cand: Candidate, expected_episodes: int = 0,
-                      min_file_bytes: int = 0) -> PreparedCandidate:
+                      min_file_bytes: int = 0, align: AlignResult | None = None) -> PreparedCandidate:
     editions: dict[str, dict[str, Entry]] = {}
     movies: list[Entry] = []
     distinct_eps: set[str] = set()
     usable_ext_ok = 0
     too_small = 0
+    unaligned_skipped = 0
 
     for f in cand.files:
         if not f.name or is_junk(f.path) or is_junk(f.name):
@@ -132,6 +135,13 @@ def prepare_candidate(kind: str, default_season: int, pref: str, allow_archive: 
             unit = media_unit(kind, mi)          # 集号 / 日期（综艺日更）/ 分集
             if unit is None:
                 continue
+            if align is not None:
+                # 对不上号的单元先不转存：它很可能就是已经下过的某一集，只是这次没找到规律。
+                # 宁可少下一次，也不要重复下——运行详情里会列出来等人工确认。
+                if unit in align.unaligned:
+                    unaligned_skipped += 1
+                    continue
+                unit = resolve(unit, align)      # 跨分享命名对齐：同一集换种写法也落到同一个单元
             ed = dirname(f.path)
             slot = editions.setdefault(ed, {})
             e = _entry(f, mi, unit, pref, cand)
@@ -163,7 +173,7 @@ def prepare_candidate(kind: str, default_season: int, pref: str, allow_archive: 
         return PreparedCandidate(
             cand, {}, [], set(),
             f"集数远超豆瓣标注（{len(units)} 个单元 vs 豆瓣 {expected_episodes} 集），已跳过")
-    return PreparedCandidate(cand, editions, [], units)
+    return PreparedCandidate(cand, editions, [], units, unaligned_skipped=unaligned_skipped)
 
 
 @dataclass
@@ -251,17 +261,24 @@ def _unit_sort_key(unit: str) -> tuple[int, int, int]:
 def build_plan(kind: str, default_season: int, pref: str, allow_archive: bool,
                candidates: list[Candidate], existing: Existing,
                max_candidates: int = 4, max_saves: int = 0,
-               expected_episodes: int = 0, min_file_bytes: int = 0) -> Plan:
+               expected_episodes: int = 0, min_file_bytes: int = 0,
+               align: AlignResult | None = None) -> Plan:
     notes: list[str] = []
     prepared: list[PreparedCandidate] = [
         prepare_candidate(kind, default_season, pref, allow_archive, c,
-                          expected_episodes=expected_episodes, min_file_bytes=min_file_bytes)
+                          expected_episodes=expected_episodes, min_file_bytes=min_file_bytes,
+                          align=align)
         for c in candidates
     ]
 
     available: set[str] = set()
+    unaligned_skipped = 0
     for p in prepared:
         available |= p.units
+        unaligned_skipped += p.unaligned_skipped
+    if align is not None and align.unaligned:
+        notes.append(f"有 {len(align.unaligned)} 个单元对不上号（{'、'.join(align.unaligned[:6])}），"
+                     "为避免重复转存已跳过；确认对应关系后可重新预览")
     existing_units = set(existing.units)
     if kind == "movie" and existing.has_video:
         existing_units.add("MOVIE")
@@ -405,7 +422,8 @@ def primary_q_label(ed: dict[str, Entry]) -> str:
     return max(labels.items(), key=lambda kv: kv[1])[0]
 
 
-def existing_from_paths(paths: list[str], kind: str, default_season: int) -> Existing:
+def existing_from_paths(paths: list[str], kind: str, default_season: int,
+                        align: AlignResult | None = None) -> Existing:
     """把网盘目录里的文件「相对路径」列表变成 Existing（用于增量对比）。
 
     必须用完整路径而不是文件名：目录名里的 Season 2 / 第二季 决定季号，
@@ -419,7 +437,7 @@ def existing_from_paths(paths: list[str], kind: str, default_season: int) -> Exi
             has_video = True
             unit = media_unit(kind, mi)
             if unit is not None:
-                units.add(unit)
+                units.add(resolve(unit, align) if align is not None else unit)
     if kind == "movie" and has_video:
         units.add("MOVIE")
     return Existing(units=units, has_video=has_video, names=set(paths))
