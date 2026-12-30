@@ -214,3 +214,49 @@ def test_reset_keeps_watch_but_clears_progress():
     # 非法 scope
     assert client.post(f"/api/watches/{wid}/reset?scope=bogus").status_code == 400
     client.delete(f"/api/watches/{wid}?scope=record")
+
+
+def test_subscription_and_watchlist_endpoints(monkeypatch):
+    """片单订阅接口：绑定要过豆瓣 ID 校验，条目可加入追更/忽略，删除订阅会清掉片单。"""
+    from app import subscription
+
+    items = [{"subject_id": "1", "title": "旧片", "year": 2020, "cover": "", "marked_date": "2020-01-01",
+              "douban_status": "wish"}]
+    monkeypatch.setattr(subscription, "fetch_list",
+                        lambda uid, statuses=("wish",), **kw: (items, {"visible": 1, "declared": 1,
+                                                                     "visibility_gap": False}, "测试"))
+    monkeypatch.setattr(subscription.douban, "lookup", lambda sid: {
+        "title": "旧片", "year": "2020", "kind": "movie", "episodes_count": None, "duration_minutes": 120,
+        "aliases": [], "pubdate": "", "cover": ""})
+
+    assert client.get("/api/subscriptions").json()["subscriptions"] == []
+    # 乱填的链接要被拒
+    assert client.post("/api/subscriptions", json={"raw": "https://example.com/people/x"}).status_code == 400
+
+    r = client.post("/api/subscriptions", json={"raw": "https://www.douban.com/people/ahbei/"})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["subscription"]["user_id"] == "ahbei"
+    assert body["sync"]["baseline"] == 1                     # 首次只建基线
+
+    subs = client.get("/api/subscriptions").json()["subscriptions"]
+    assert len(subs) == 1 and subs[0]["counts"]["baseline"] == 1
+    wl = client.get("/api/watchlist?status=baseline").json()
+    assert len(wl["items"]) == 1
+    wid = wl["items"][0]["id"]
+
+    assert client.post(f"/api/watchlist/{wid}/add").json()["ok"] is True
+    assert client.get("/api/watchlist?status=added").json()["counts"]["added"] == 1
+    assert len(client.get("/api/watches").json()["watches"]) == 1
+
+    assert client.post(f"/api/watchlist/{wid}/ignore").json()["ok"] is True
+    assert client.get("/api/watchlist?status=ignored").json()["counts"]["ignored"] == 1
+
+    # 重复绑定同一个人要拒绝
+    dup = client.post("/api/subscriptions", json={"raw": "ahbei"})
+    assert dup.status_code == 400 and "绑定过" in dup.json()["detail"]
+
+    sid = subs[0]["id"]
+    assert client.delete(f"/api/subscriptions/{sid}").json()["ok"] is True
+    assert client.get("/api/watchlist").json()["items"] == []
+    assert client.post(f"/api/subscriptions/{sid}/sync").status_code == 404

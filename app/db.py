@@ -80,6 +80,41 @@ CREATE TABLE IF NOT EXISTS unit_aliases (
     created_at TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (watch_id, alias_unit)
 );
+CREATE TABLE IF NOT EXISTS douban_subscriptions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id TEXT NOT NULL,
+    nickname TEXT NOT NULL DEFAULT '',
+    statuses TEXT NOT NULL DEFAULT 'wish',
+    enabled INTEGER NOT NULL DEFAULT 1,
+    auto_add INTEGER NOT NULL DEFAULT 1,
+    import_history INTEGER NOT NULL DEFAULT 0,
+    initialized INTEGER NOT NULL DEFAULT 0,
+    baseline_date TEXT NOT NULL DEFAULT '',
+    last_attempt REAL NOT NULL DEFAULT 0,
+    last_sync REAL NOT NULL DEFAULT 0,
+    backoff_until REAL NOT NULL DEFAULT 0,
+    fail_streak INTEGER NOT NULL DEFAULT 0,
+    message TEXT NOT NULL DEFAULT '',
+    snapshot TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS douban_watchlist (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    subscription_id INTEGER NOT NULL,
+    subject_id TEXT NOT NULL,
+    title TEXT NOT NULL DEFAULT '',
+    year TEXT NOT NULL DEFAULT '',
+    douban_status TEXT NOT NULL DEFAULT 'wish',
+    marked_date TEXT NOT NULL DEFAULT '',
+    cover TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'baseline',
+    watch_id INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT ''
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_douban_wl ON douban_watchlist(subscription_id, subject_id);
+CREATE INDEX IF NOT EXISTS idx_douban_wl_status ON douban_watchlist(status);
 CREATE TABLE IF NOT EXISTS saved_items (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     watch_id INTEGER NOT NULL,
@@ -585,6 +620,162 @@ def save_aliases(watch_id: int, pairs: list[tuple[str, str, str]]) -> int:
                 "VALUES (?,?,?,?,?)", (watch_id, alias, canonical, (source or "")[:120], ts))
             added += cur.rowcount
     return added
+
+
+# ---------------------------------------------------------------- 豆瓣片单订阅
+
+SUB_FIELDS = ("user_id", "nickname", "statuses", "enabled", "auto_add", "import_history",
+              "initialized", "baseline_date", "last_attempt", "last_sync", "backoff_until",
+              "fail_streak", "message", "snapshot")
+
+
+def _clean_sub(data: dict) -> dict:
+    out = {}
+    for f in SUB_FIELDS:
+        if f not in data:
+            continue
+        v = data[f]
+        if f in ("enabled", "auto_add", "import_history", "initialized"):
+            v = 1 if v in (True, 1, "1", "true", "True", "on") else 0
+        elif f in ("last_attempt", "last_sync", "backoff_until"):
+            v = float(v or 0)
+        elif f == "fail_streak":
+            v = int(v or 0)
+        else:
+            v = str(v if v is not None else "").strip()
+        out[f] = v
+    return out
+
+
+def _row_sub(row) -> dict:
+    d = dict(row)
+    try:
+        d["snapshot"] = json.loads(d.get("snapshot") or "{}")
+    except ValueError:
+        d["snapshot"] = {}
+    return d
+
+
+def create_subscription(data: dict) -> dict:
+    d = _clean_sub(data)
+    if not d.get("user_id"):
+        raise ValueError("豆瓣用户 ID 不能为空")
+    ts = now_iso()
+    cols = list(d.keys())
+    with connect() as conn:
+        cur = conn.execute(
+            f"INSERT INTO douban_subscriptions ({','.join(cols)}, created_at, updated_at) "
+            f"VALUES ({','.join('?' for _ in cols)}, ?, ?)",
+            [*[d[c] for c in cols], ts, ts],
+        )
+        sid = cur.lastrowid
+    return get_subscription(sid)  # type: ignore[return-value]
+
+
+def update_subscription(sid: int, data: dict) -> dict | None:
+    d = _clean_sub(data)
+    if not d:
+        return get_subscription(sid)
+    sets = ", ".join(f"{k} = ?" for k in d)
+    with connect() as conn:
+        conn.execute(f"UPDATE douban_subscriptions SET {sets}, updated_at = ? WHERE id = ?",
+                     [*d.values(), now_iso(), sid])
+    return get_subscription(sid)
+
+
+def get_subscription(sid: int) -> dict | None:
+    with connect() as conn:
+        row = conn.execute("SELECT * FROM douban_subscriptions WHERE id = ?", (sid,)).fetchone()
+    return _row_sub(row) if row else None
+
+
+def list_subscriptions() -> list[dict]:
+    with connect() as conn:
+        rows = conn.execute("SELECT * FROM douban_subscriptions ORDER BY id DESC").fetchall()
+    return [_row_sub(r) for r in rows]
+
+
+def delete_subscription(sid: int) -> None:
+    with connect() as conn:
+        conn.execute("DELETE FROM douban_subscriptions WHERE id = ?", (sid,))
+        conn.execute("DELETE FROM douban_watchlist WHERE subscription_id = ?", (sid,))
+
+
+def upsert_watchlist_item(sid: int, item: dict, status: str) -> tuple[dict, bool]:
+    """写入片单条目。已存在则只补空字段与封面，不动状态。返回 (行, 是否新增)。"""
+    ts = now_iso()
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM douban_watchlist WHERE subscription_id = ? AND subject_id = ?",
+            (sid, str(item["subject_id"])),
+        ).fetchone()
+        if row:
+            conn.execute(
+                "UPDATE douban_watchlist SET title = CASE WHEN TRIM(title)='' THEN ? ELSE title END, "
+                "year = CASE WHEN TRIM(year)='' THEN ? ELSE year END, "
+                "marked_date = CASE WHEN TRIM(marked_date)='' THEN ? ELSE marked_date END, "
+                "cover = CASE WHEN ? != '' THEN ? ELSE cover END, updated_at = ? WHERE id = ?",
+                (str(item.get("title") or ""), str(item.get("year") or ""),
+                 str(item.get("marked_date") or ""), str(item.get("cover") or ""),
+                 str(item.get("cover") or ""), ts, row["id"]),
+            )
+            fresh = conn.execute("SELECT * FROM douban_watchlist WHERE id = ?", (row["id"],)).fetchone()
+            return dict(fresh), False
+        cur = conn.execute(
+            "INSERT INTO douban_watchlist (subscription_id, subject_id, title, year, douban_status, "
+            "marked_date, cover, status, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (sid, str(item["subject_id"]), str(item.get("title") or ""), str(item.get("year") or ""),
+             str(item.get("douban_status") or "wish"), str(item.get("marked_date") or ""),
+             str(item.get("cover") or ""), status, ts, ts),
+        )
+        fresh = conn.execute("SELECT * FROM douban_watchlist WHERE id = ?", (cur.lastrowid,)).fetchone()
+    return dict(fresh), True
+
+
+def list_watchlist(sid: int | None = None, status: str = "", limit: int = 500) -> list[dict]:
+    sql = "SELECT * FROM douban_watchlist WHERE 1=1"
+    args: list = []
+    if sid:
+        sql += " AND subscription_id = ?"
+        args.append(sid)
+    if status:
+        sql += " AND status = ?"
+        args.append(status)
+    sql += " ORDER BY id DESC LIMIT ?"
+    args.append(limit)
+    with connect() as conn:
+        rows = conn.execute(sql, args).fetchall()
+    return [dict(r) for r in rows]
+
+
+def get_watchlist_item(wid: int) -> dict | None:
+    with connect() as conn:
+        row = conn.execute("SELECT * FROM douban_watchlist WHERE id = ?", (wid,)).fetchone()
+    return dict(row) if row else None
+
+
+def update_watchlist_item(wid: int, **fields) -> dict | None:
+    allowed = {"status", "watch_id", "title", "year", "cover", "marked_date"}
+    clean = {k: v for k, v in fields.items() if k in allowed}
+    if not clean:
+        return get_watchlist_item(wid)
+    sets = ", ".join(f"{k} = ?" for k in clean)
+    with connect() as conn:
+        conn.execute(f"UPDATE douban_watchlist SET {sets}, updated_at = ? WHERE id = ?",
+                     [*clean.values(), now_iso(), wid])
+    return get_watchlist_item(wid)
+
+
+def watchlist_counts(sid: int | None = None) -> dict[str, int]:
+    sql = "SELECT status, COUNT(*) AS n FROM douban_watchlist"
+    args: list = []
+    if sid:
+        sql += " WHERE subscription_id = ?"
+        args.append(sid)
+    sql += " GROUP BY status"
+    with connect() as conn:
+        rows = conn.execute(sql, args).fetchall()
+    return {str(r["status"]): int(r["n"]) for r in rows}
 
 
 def list_saved_items(watch_id: int) -> list[dict]:

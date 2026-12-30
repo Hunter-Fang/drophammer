@@ -1,0 +1,147 @@
+"""豆瓣片单订阅：基线、增量、可见性守卫、自动建追更、退避。"""
+import time
+
+import pytest
+
+from app import db, subscription
+from app.douban_list import DoubanListError, DoubanRateLimitError
+
+
+def _resync(sid):
+    """跳过 15 秒冷却，模拟时间过去后再同步一次。"""
+    db.update_subscription(int(sid), {"last_attempt": 0, "backoff_until": 0})
+
+
+def _item(sid, title, marked, year=2026):
+    return {"subject_id": str(sid), "title": title, "year": year, "cover": "",
+            "marked_date": marked, "douban_status": "wish"}
+
+
+@pytest.fixture
+def fake_douban(monkeypatch):
+    """把豆瓣抓取与元数据查询换成假的，不打真实网络。"""
+    state = {"items": [], "snapshot": {"visible": 0, "declared": 0, "visibility_gap": False},
+             "nickname": "测试用户", "error": None, "calls": 0}
+
+    def fake_fetch(user_id, statuses=("wish",), **kw):
+        state["calls"] += 1
+        if state["error"]:
+            raise state["error"]
+        snap = dict(state["snapshot"])
+        snap["visible"] = len(state["items"])
+        snap["declared"] = len(state["items"])
+        return list(state["items"]), snap, state["nickname"]
+
+    monkeypatch.setattr(subscription, "fetch_list", fake_fetch)
+    monkeypatch.setattr(subscription.douban, "lookup", lambda sid: {
+        "title": f"条目{sid}", "year": "2026", "kind": "tv", "episodes_count": 12,
+        "duration_minutes": 65, "aliases": ["别名"], "pubdate": "20261205", "cover": "https://img/1.jpg",
+    })
+    return state
+
+
+def test_first_sync_only_builds_baseline(fake_douban):
+    fake_douban["items"] = [_item(1, "旧片A", "2020-01-01"), _item(2, "旧片B", "2021-05-05")]
+    sub = subscription.create_subscription("ahbei")
+    res = subscription.sync(int(sub["id"]))
+    assert res["baseline"] == 2 and res["waiting"] == 0 and res["auto_added"] == 0
+    rows = db.list_watchlist(int(sub["id"]))
+    assert {r["status"] for r in rows} == {"baseline"}
+    assert db.list_watches() == []                       # 历史片单不会一口气全建追更
+    fresh = db.get_subscription(int(sub["id"]))
+    assert fresh["initialized"] == 1 and fresh["baseline_date"]
+
+
+def test_new_wish_after_baseline_is_auto_added(fake_douban):
+    fake_douban["items"] = [_item(1, "旧片", "2020-01-01")]
+    sub = subscription.create_subscription("ahbei")
+    subscription.sync(int(sub["id"]))
+    # 之后用户在豆瓣点了新的「想看」
+    _resync(sub["id"])
+    fake_douban["items"] = [_item(1, "旧片", "2020-01-01"), _item(2, "新片", "2099-01-01")]
+    res = subscription.sync(int(sub["id"]))
+    assert res["waiting"] == 1 and res["auto_added"] == 1
+    item = [r for r in db.list_watchlist(int(sub["id"])) if r["subject_id"] == "2"][0]
+    assert item["status"] == "added" and item["watch_id"] > 0
+    watches = db.list_watches()
+    assert len(watches) == 1 and watches[0]["douban_id"] == "2"
+    assert watches[0]["expected_episodes"] == 12 and watches[0]["pubdate"] == "20261205"
+
+
+def test_visibility_gap_keeps_old_items_out_of_the_queue(fake_douban):
+    fake_douban["items"] = [_item(1, "旧片", "2020-01-01")]
+    sub = subscription.create_subscription("ahbei")
+    subscription.sync(int(sub["id"]))
+    base_date = db.get_subscription(int(sub["id"]))["baseline_date"]
+    _resync(sub["id"])
+    fake_douban["snapshot"]["visibility_gap"] = True
+    fake_douban["items"] = [
+        _item(1, "旧片", "2020-01-01"),
+        _item(2, "其实早就标记了", base_date),          # 与基线同一天 → 待确认
+        _item(3, "更早的", "2019-01-01"),               # 早于基线 → 归基线
+        _item(4, "真的是新的", "2099-01-01"),           # 晚于基线 → 待处理
+    ]
+    res = subscription.sync(int(sub["id"]))
+    assert res["needs_review"] == 1 and res["baseline"] == 1 and res["waiting"] == 1
+    by_sid = {r["subject_id"]: r["status"] for r in db.list_watchlist(int(sub["id"]))}
+    assert by_sid["2"] == "needs_review" and by_sid["3"] == "baseline" and by_sid["4"] == "added"
+
+
+def test_auto_add_can_be_switched_off(fake_douban):
+    fake_douban["items"] = [_item(1, "旧片", "2020-01-01")]
+    sub = subscription.create_subscription("ahbei", auto_add=False)
+    subscription.sync(int(sub["id"]))
+    _resync(sub["id"])
+    fake_douban["items"] = [_item(1, "旧片", "2020-01-01"), _item(2, "新片", "2099-01-01")]
+    subscription.sync(int(sub["id"]))
+    assert db.list_watches() == []
+    assert [r["status"] for r in db.list_watchlist(int(sub["id"])) if r["subject_id"] == "2"] == ["waiting"]
+    # 手动加入
+    row = [r for r in db.list_watchlist(int(sub["id"])) if r["subject_id"] == "2"][0]
+    res = subscription.promote(int(row["id"]))
+    assert res["ok"] and res["watch_id"] > 0
+    assert db.get_watchlist_item(int(row["id"]))["status"] == "added"
+
+
+def test_promote_reuses_existing_watch_with_same_douban_id(fake_douban):
+    w = db.create_watch({"title": "已存在", "douban_id": "9", "target_dir": "/x"})
+    fake_douban["items"] = [_item(9, "同名", "2020-01-01")]
+    sub = subscription.create_subscription("ahbei", auto_add=False)
+    subscription.sync(int(sub["id"]))
+    row = db.list_watchlist(int(sub["id"]))[0]
+    res = subscription.promote(int(row["id"]))
+    assert res["existed"] is True and res["watch_id"] == int(w["id"])
+    assert len(db.list_watches()) == 1
+
+
+def test_ignore_and_duplicate_binding(fake_douban):
+    fake_douban["items"] = [_item(1, "旧片", "2020-01-01")]
+    sub = subscription.create_subscription("ahbei")
+    subscription.sync(int(sub["id"]))
+    with pytest.raises(DoubanListError):
+        subscription.create_subscription("https://www.douban.com/people/ahbei/")   # 同一个人不许绑两次
+    row = db.list_watchlist(int(sub["id"]))[0]
+    subscription.ignore(int(row["id"]))
+    assert db.get_watchlist_item(int(row["id"]))["status"] == "ignored"
+
+
+def test_manual_cooldown_and_auto_backoff(fake_douban):
+    fake_douban["items"] = [_item(1, "旧片", "2020-01-01")]
+    sub = subscription.create_subscription("ahbei")
+    subscription.sync(int(sub["id"]))
+    with pytest.raises(DoubanListError) as e:                 # 15 秒冷却
+        subscription.sync(int(sub["id"]))
+    assert "刚刚同步过" in str(e.value)
+
+    db.update_subscription(int(sub["id"]), {"last_attempt": 0})
+    fake_douban["error"] = DoubanRateLimitError("被限流")
+    with pytest.raises(DoubanListError):
+        subscription.sync(int(sub["id"]), manual=False)
+    fresh = db.get_subscription(int(sub["id"]))
+    assert fresh["fail_streak"] == 1 and fresh["backoff_until"] > time.time()
+    assert fresh["last_attempt"] > 0                        # 自动失败不回滚，避免死循环刷豆瓣
+
+    db.update_subscription(int(sub["id"]), {"last_attempt": 0, "backoff_until": 0})
+    with pytest.raises(DoubanListError):
+        subscription.sync(int(sub["id"]), manual=True)
+    assert db.get_subscription(int(sub["id"]))["last_attempt"] == 0   # 手动失败回滚，可立刻重试

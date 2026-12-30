@@ -4,7 +4,7 @@ from __future__ import annotations
 import threading
 import traceback
 
-from . import config, db
+from . import config, db, subscription
 from .watcher import BusyError, Watcher
 
 
@@ -36,6 +36,11 @@ class Scheduler:
             self._stop.wait(config.SCHEDULER_TICK)
 
     def tick(self) -> None:
+        # 豆瓣片单同步与追更巡检互不阻塞：片单同步自己带冷却与退避
+        try:
+            subscription.sync_due()
+        except Exception:  # noqa: BLE001
+            traceback.print_exc()
         if self.watcher.is_busy():
             return
         for w in db.due_watches():

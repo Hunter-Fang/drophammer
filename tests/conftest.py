@@ -39,7 +39,8 @@ def login_client(app):
 def clean_db():
     db.init_db()
     with db.connect() as conn:
-        for t in ("watches", "saved_items", "runs", "url_cache", "downloads", "logs", "sessions"):
+        for t in ("watches", "saved_items", "runs", "url_cache", "downloads", "logs", "sessions",
+                  "unit_aliases", "douban_subscriptions", "douban_watchlist"):
             conn.execute(f"DELETE FROM {t}")
         conn.execute("DELETE FROM settings")
         conn.execute("UPDATE auth SET password_hash='', updated_at='' WHERE id=1")

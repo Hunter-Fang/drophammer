@@ -22,10 +22,11 @@ from fastapi import BackgroundTasks, Body, FastAPI, HTTPException, Query, Reques
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
 
-from . import auth, backup, config, db, douban, quark
+from . import auth, backup, config, db, douban, quark, subscription
 from .align import align, items_from_paths, resolve
 from .episode import canonical_file_name
 from .douban import DoubanError
+from .douban_list import DoubanListError
 from .downloader import (
     DownloadError,
     browse_dir,
@@ -437,6 +438,11 @@ async def _quark_err(_request, exc: QuarkApiError):
     return JSONResponse(status_code=400, content={"detail": str(exc)})
 
 
+@app.exception_handler(DoubanListError)
+async def _douban_list_err(_request, exc: DoubanListError):
+    return JSONResponse(status_code=400, content={"detail": str(exc)})
+
+
 @app.exception_handler(DoubanError)
 async def _douban_err(_request, exc: DoubanError):
     return JSONResponse(status_code=400, content={"detail": str(exc)})
@@ -512,6 +518,22 @@ class WatchPatch(BaseModel):
     auto_save: bool | None = None
     enabled: bool | None = None
     interval_minutes: int | None = None
+
+
+class SubscriptionIn(BaseModel):
+    raw: str = ""                     # 豆瓣主页链接 / App 分享文本 / ID
+    user_id: str = ""
+    statuses: list[str] = ["wish"]
+    auto_add: bool = True
+    import_history: bool = False
+    enabled: bool = True
+
+
+class SubscriptionPatch(BaseModel):
+    statuses: list[str] | None = None
+    auto_add: bool | None = None
+    import_history: bool | None = None
+    enabled: bool | None = None
 
 
 class RunIn(BaseModel):
@@ -951,6 +973,82 @@ def _bg_run(watch_id: int, run_id: int, dry_run: bool, trigger: str = "manual") 
         db.finish_run(run_id, "error", str(e), {})
     except Exception as e:  # noqa: BLE001
         db.finish_run(run_id, "error", f"巡检失败: {e}", {})
+
+
+# ------------------------------------------------------------------ 豆瓣片单订阅
+
+@app.get("/api/subscriptions")
+def subscriptions_list():
+    subs = db.list_subscriptions()
+    for sub in subs:
+        sub["counts"] = db.watchlist_counts(int(sub["id"]))
+    return {"subscriptions": subs}
+
+
+@app.post("/api/subscriptions")
+def subscriptions_create(body: SubscriptionIn):
+    raw = (body.raw or body.user_id or "").strip()
+    if not raw:
+        raise HTTPException(400, "请粘贴豆瓣个人主页链接或豆瓣 ID")
+    sub = subscription.create_subscription(raw, body.statuses, body.auto_add, body.import_history)
+    try:
+        result = subscription.sync(int(sub["id"]), manual=True)     # 绑定后立刻建基线
+    except DoubanListError as e:
+        return {"ok": True, "subscription": sub, "sync_error": str(e)}
+    return {"ok": True, "subscription": db.get_subscription(int(sub["id"])), "sync": result}
+
+
+@app.put("/api/subscriptions/{sid}")
+def subscriptions_update(sid: int, body: SubscriptionPatch):
+    if not db.get_subscription(sid):
+        raise HTTPException(404, "订阅不存在")
+    patch: dict = {}
+    if body.statuses is not None:
+        patch["statuses"] = ",".join(s for s in body.statuses if s in ("wish", "do", "collect")) or "wish"
+    for f in ("auto_add", "import_history", "enabled"):
+        v = getattr(body, f)
+        if v is not None:
+            patch[f] = 1 if v else 0
+    return {"ok": True, "subscription": db.update_subscription(sid, patch)}
+
+
+@app.delete("/api/subscriptions/{sid}")
+def subscriptions_delete(sid: int):
+    if not db.get_subscription(sid):
+        raise HTTPException(404, "订阅不存在")
+    db.delete_subscription(sid)
+    return {"ok": True}
+
+
+@app.post("/api/subscriptions/{sid}/sync")
+def subscriptions_sync(sid: int):
+    if not db.get_subscription(sid):
+        raise HTTPException(404, "订阅不存在")
+    return subscription.sync(sid, manual=True)
+
+
+@app.get("/api/watchlist")
+def watchlist_list(subscription_id: int = 0, status: str = ""):
+    rows = db.list_watchlist(subscription_id or None, status)
+    titles = {int(w["id"]): w["title"] for w in db.list_watches()}
+    for r in rows:
+        r["watch_title"] = titles.get(int(r.get("watch_id") or 0), "")
+    return {"items": rows, "counts": db.watchlist_counts(subscription_id or None)}
+
+
+@app.post("/api/watchlist/{wid}/add")
+def watchlist_add(wid: int):
+    return subscription.promote(wid)
+
+
+@app.post("/api/watchlist/{wid}/ignore")
+def watchlist_ignore(wid: int):
+    return subscription.ignore(wid)
+
+
+@app.post("/api/watchlist/add-all")
+def watchlist_add_all(subscription_id: int = 0, status: str = "waiting"):
+    return subscription.add_all(subscription_id or 0, status)
 
 
 @app.post("/api/watches/{watch_id}/run")
