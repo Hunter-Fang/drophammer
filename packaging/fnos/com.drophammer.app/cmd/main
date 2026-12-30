@@ -81,7 +81,8 @@ start_app() {
     export DROPHAMMER_DATA_DIR="$DATA_DIR"
     export DROPHAMMER_HOST="127.0.0.1"
     export DROPHAMMER_PORT="$PORT"
-    export DROPHAMMER_GATEWAY_SOCKET="$GATEWAY_SOCKET_NAME"
+    export TRIM_APPDEST="$APP_DIR"
+    export DROPHAMMER_GATEWAY_SOCKET="$SOCK"
     export DROPHAMMER_GATEWAY_PREFIX="$GATEWAY_PREFIX"
     export DROPHAMMER_SCHEDULER="1"
     export PYTHONPATH="$APP_DIR/site-packages"
@@ -92,6 +93,10 @@ start_app() {
 
     rm -f "$SOCK" 2>/dev/null
     log_msg "starting: app_dir=$APP_DIR data_dir=$DATA_DIR socket=$SOCK user=$(id -un 2>/dev/null)"
+    if [ ! -w "$APP_DIR" ]; then
+        fail "应用目录不可写（$APP_DIR），创建不了网关 socket：$SOCK"
+        return 1
+    fi
     cd "$APP_DIR" || { fail "应用目录不存在：$APP_DIR"; return 1; }
 
     # 与 fnOS 官方模板一致：nohup 后台启动（不要用 setsid，setsid 在调用方是进程组长时
@@ -107,7 +112,7 @@ start_app() {
             return 1
         fi
         if health_ok; then
-            log_msg "started pid $(cat "$PID_FILE")"
+            log_msg "started pid $(cat "$PID_FILE") socket=$(ls -l "$SOCK" 2>/dev/null)"
             return 0
         fi
         sleep 0.5

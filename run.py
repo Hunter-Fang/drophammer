@@ -61,7 +61,7 @@ from app import config  # noqa: E402
 def gateway_socket_path() -> str:
     """飞牛统一网关的 Unix Socket 路径：${TRIM_APPDEST}/<gatewaySocket>。
 
-    配了就只监听 socket（不占 TCP 端口，外部扫不到）；没配就退回 TCP 端口。
+    配了就只监听 socket（不占 TCP 端口，外部扫不到）；没配才退回 TCP 端口。
     """
     name = (config.GATEWAY_SOCKET or "").strip()
     if not name:
@@ -74,10 +74,31 @@ def gateway_socket_path() -> str:
 
 if __name__ == "__main__":
     uds = gateway_socket_path()
+    if config.GATEWAY_SOCKET and not uds:
+        # 声明了网关 socket 却定位不到目录：退回 TCP 会让网关直接 404，必须显式失败
+        print("[启动失败] 已声明网关 socket（%s），但拿不到 TRIM_APPDEST，无法定位 socket 路径。"
+              % config.GATEWAY_SOCKET, flush=True)
+        sys.exit(1)
     if uds:
-        os.makedirs(os.path.dirname(uds) or ".", exist_ok=True)
-        if os.path.exists(uds):
-            os.remove(uds)          # 上次异常退出留下的死 socket
-        uvicorn.run("app.main:app", uds=uds, log_level="info")
+        parent = os.path.dirname(uds) or "."
+        try:
+            os.makedirs(parent, exist_ok=True)
+            if os.path.exists(uds):
+                os.remove(uds)          # 上次异常退出留下的死 socket
+        except OSError as e:
+            print(f"[启动失败] 无法准备 socket 目录 {parent}：{e}", flush=True)
+            sys.exit(1)
+        if not os.access(parent, os.W_OK):
+            print(f"[启动失败] 应用用户对 {parent} 没有写权限，创建不了 socket（网关会 404）。", flush=True)
+            sys.exit(1)
+        # 网关可能以别的用户身份连接：socket 权限放开到 0777
+        os.umask(0)
+        print(f"[启动] 监听网关 socket：{uds}", flush=True)
+        try:
+            uvicorn.run("app.main:app", uds=uds, log_level="info")
+        except OSError as e:
+            print(f"[启动失败] 监听 {uds} 失败：{e}", flush=True)
+            sys.exit(1)
     else:
+        print(f"[启动] 未声明网关 socket，退回 TCP {config.HOST}:{config.PORT}", flush=True)
         uvicorn.run("app.main:app", host=config.HOST, port=config.PORT, log_level="info")
