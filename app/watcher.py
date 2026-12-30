@@ -15,7 +15,14 @@ import threading
 
 from . import config, db, douban
 from .align import align, items_from_paths, resolve
-from .episode import canonical_file_name, parse_title_progress, title_matches_subject, year_matches
+from .episode import (
+    canonical_file_name,
+    format_skip_units,
+    parse_skip_text,
+    parse_title_progress,
+    title_matches_subject,
+    year_matches,
+)
 from .planner import (
     Candidate,
     Existing,
@@ -433,6 +440,10 @@ class Watcher:
                                 has_video=(plan_kind == "movie" and "MOVIE" in units),
                                 names=set())
 
+        # 用户标记「已看」的集：后续不再转存、也不再下载
+        skip_units = set(parse_skip_text(watch.get("skip_units") or "", default_season))
+        detail["skip_units"] = sorted(skip_units)
+
         # ---------- 5. 规划
         plan = build_plan(
             kind=plan_kind,
@@ -446,6 +457,7 @@ class Watcher:
             expected_episodes=int(watch.get("expected_episodes") or 0),
             min_file_bytes=min_file_bytes(plan_kind, int(watch.get("duration_minutes") or 0)),
             align=align_res,
+            skip_units=skip_units,
         )
         plan_dict = plan.to_dict()
         detail["plan"] = plan_dict

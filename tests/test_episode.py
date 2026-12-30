@@ -166,3 +166,30 @@ def test_canonical_file_name():
     assert canonical_file_name("天赋", "2026", "", "随便.mp4") == "随便.mp4"
     # 没有年份就不带年份
     assert canonical_file_name("天赋", "", "S01E02", "2.mp4") == "天赋 S01E02.mp4"
+
+
+# ------------------------------------------------------------------ 已看集数
+
+@pytest.mark.parametrize("text,expect", [
+    ("1-3", ["S01E01", "S01E02", "S01E03"]),
+    ("1,2,3", ["S01E01", "S01E02", "S01E03"]),
+    ("1 2 3", ["S01E01", "S01E02", "S01E03"]),
+    ("1~2", ["S01E01", "S01E02"]),
+    ("1至2", ["S01E01", "S01E02"]),
+    ("第1-2集", ["S01E01", "S01E02"]),
+    ("EP03", ["S01E03"]),
+    ("E04-E05", ["S01E04", "S01E05"]),
+    ("S02E01-02", ["S02E01", "S02E02"]),
+    ("S01E01-S01E02", ["S01E01", "S01E02"]),
+    ("3-1", ["S01E01", "S01E02", "S01E03"]),          # 写反了也照样展开
+    ("乱写的 abc 2", ["S01E02"]),                        # 认不出来的片段直接忽略
+    ("", []),
+])
+def test_parse_skip_text(text, expect):
+    from app.episode import parse_skip_text
+    assert parse_skip_text(text, 1) == expect
+
+
+def test_skip_units_follow_the_watch_season():
+    from app.episode import parse_skip_text
+    assert parse_skip_text("1-2", 3) == ["S03E01", "S03E02"]

@@ -492,6 +492,59 @@ def title_matches_subject(title: str, names: list[str]) -> bool:
     return hit and not rest
 
 
+# ------------------------------------------------------------------ 已看集数（跳过）
+
+_MAX_SKIP_SPAN = 500
+
+
+def _skip_unit(season: int, episode: int) -> str:
+    return f"S{int(season):02d}E{int(episode):02d}"
+
+
+def parse_skip_text(text: str, default_season: int = 1) -> list[str]:
+    """把「1-10, 15, S02E01-05, 第3集」这类输入解析成单元列表（去重、按季集排序）。
+
+    支持：1 / 01 / 1-10 / 1~10 / 1至10 / E01 / EP01 / 第1集 / S01E01 / S01E01-S01E10。
+    认不出来的片段直接忽略——这里宁少不多，不会把没写的集误标成已看。
+    """
+    out: set[str] = set()
+    for tok in re.split(r"[,，;；、\s]+", (text or "").strip()):
+        if not tok:
+            continue
+        t = tok.upper().strip()
+        m = re.fullmatch(r"S(\d{1,2})E(\d{1,4})(?:-(?:S\d{1,2})?E?(\d{1,4}))?", t)
+        if m:
+            season, a = int(m.group(1)), int(m.group(2))
+            b = int(m.group(3)) if m.group(3) else a
+            lo, hi = min(a, b), max(a, b)
+            for n in range(lo, min(hi, lo + _MAX_SKIP_SPAN) + 1):
+                if 1 <= n <= 2000:
+                    out.add(_skip_unit(season, n))
+            continue
+        m = re.fullmatch(r"(?:EP|E)(\d{1,4})(?:-(?:EP|E)?(\d{1,4}))?", t)
+        if m:
+            a = int(m.group(1))
+            b = int(m.group(2)) if m.group(2) else a
+            lo, hi = min(a, b), max(a, b)
+            for n in range(lo, min(hi, lo + _MAX_SKIP_SPAN) + 1):
+                if 1 <= n <= 2000:
+                    out.add(_skip_unit(default_season, n))
+            continue
+        m = re.fullmatch(r"第?(\d{1,4})(?:[-~至到—](\d{1,4}))?集?", t)
+        if m:
+            a = int(m.group(1))
+            b = int(m.group(2)) if m.group(2) else a
+            lo, hi = min(a, b), max(a, b)
+            for n in range(lo, min(hi, lo + _MAX_SKIP_SPAN) + 1):
+                if 1 <= n <= 2000:
+                    out.add(_skip_unit(default_season, n))
+    return sorted(out, key=lambda u: (int(u[1:3]), int(u[4:])))
+
+
+def format_skip_units(units) -> str:
+    return ",".join(sorted(set(units), key=lambda u: (int(u[1:3]), int(u[4:]))))
+
+
 # ------------------------------------------------------------------ 本地文件命名
 
 _RE_UNIT_EP = re.compile(r"^S(\d{2,4})E(\d{2,4})(?:-(上|中|下))?$")

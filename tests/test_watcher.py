@@ -338,3 +338,22 @@ def test_rename_can_be_switched_off(monkeypatch):
     run = Watcher().run_watch(w["id"], dry_run=False)
     assert FakeQuark.instances[-1].renamed == []
     assert "rename" not in run["detail"]
+
+
+def test_watched_episodes_are_not_transferred(monkeypatch):
+    """追更里标记「已看」的集：这次巡检不会再转存它们。"""
+    src = FakeSource(results=[
+        SourceItem(id="c1", title="新聊斋 (2026) 4K 60FPS 高亮 [更新28集]", snippet="",
+                   created_at="2026-12-27T06:29:19.000Z"),
+    ])
+    monkeypatch.setattr("app.watcher.get_source", lambda: src)
+    monkeypatch.setattr("app.watcher.QuarkClient", FakeQuark)
+    w = make_watch(skip_units="1-5")
+    db.save_account("fake-cookie-string", "测试号", "u-1")
+    FakeQuark.names = []
+    FakeQuark.dir_listing = []
+    run = Watcher().run_watch(w["id"], dry_run=True)
+    units = [s["unit"] for s in run["detail"]["plan"]["saves"]]
+    assert units and all(u not in {f"S01E{n:02d}" for n in range(1, 6)} for u in units)
+    assert run["detail"]["skip_units"][:2] == ["S01E01", "S01E02"]
+    assert any("已看" in n for n in run["detail"]["plan"]["notes"])

@@ -213,3 +213,13 @@ def test_existing_uses_directory_season():
 def test_existing_chinese_season_dir():
     existing = existing_from_paths(["第二季/第05集.mkv"], "tv", 1)
     assert existing.units == {"S02E05"}
+
+
+def test_skipped_units_are_never_planned():
+    """标记「已看」的集：不进候选、不算缺失、更不会转存。"""
+    cand = Candidate("c", "某剧", "https://pan.quark.cn/s/c", "c", "st",
+                     files=[sf(f"S01E{n:02d}.mkv", fid=f"f{n}") for n in range(1, 6)])
+    plan = build_plan("tv", 1, "auto", False, [cand], Existing(), skip_units={"S01E01", "S01E02"})
+    assert [e.unit for e in plan.saves] == ["S01E03", "S01E04", "S01E05"]
+    assert "S01E01" not in plan.available_units and "S01E01" not in plan.missing_units
+    assert any("已看" in n for n in plan.notes)

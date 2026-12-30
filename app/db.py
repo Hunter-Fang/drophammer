@@ -49,6 +49,7 @@ CREATE TABLE IF NOT EXISTS watches (
     kind TEXT NOT NULL DEFAULT 'tv',
     season INTEGER NOT NULL DEFAULT 1,
     keywords TEXT NOT NULL DEFAULT '',
+    skip_units TEXT NOT NULL DEFAULT '',
     aliases TEXT NOT NULL DEFAULT '',
     unit_mode TEXT NOT NULL DEFAULT '',
     pubdate TEXT NOT NULL DEFAULT '',
@@ -239,6 +240,7 @@ def init_db() -> None:
             "duration_minutes": "INTEGER NOT NULL DEFAULT 0",
             "unit_mode": "TEXT NOT NULL DEFAULT ''",
             "pubdate": "TEXT NOT NULL DEFAULT ''",
+            "skip_units": "TEXT NOT NULL DEFAULT ''",
         }.items():
             if col not in cols:
                 conn.execute(f"ALTER TABLE watches ADD COLUMN {col} {ddl}")
@@ -438,13 +440,14 @@ def count_sessions() -> int:
 
 WATCH_FIELDS = [
     "title", "douban_id", "year", "kind", "season", "keywords", "aliases", "expected_episodes",
-    "duration_minutes", "unit_mode", "pubdate", "cover_url", "target_dir", "target_fid",
+    "duration_minutes", "unit_mode", "pubdate", "skip_units", "cover_url", "target_dir", "target_fid",
     "include_words", "exclude_words", "quality_pref", "max_candidates", "max_saves_per_run",
     "allow_archive", "auto_save", "enabled", "interval_minutes",
 ]
 WATCH_DEFAULTS: dict[str, Any] = {
     "title": "", "douban_id": "", "year": "", "kind": "tv", "season": 1, "keywords": "", "aliases": "",
-    "expected_episodes": 0, "duration_minutes": 0, "unit_mode": "", "pubdate": "", "cover_url": "",
+    "expected_episodes": 0, "duration_minutes": 0, "unit_mode": "", "pubdate": "", "skip_units": "",
+    "cover_url": "",
     "target_dir": "", "target_fid": "", "include_words": "", "exclude_words": "",
     "quality_pref": "auto", "max_candidates": 4, "max_saves_per_run": 30,
     "allow_archive": 0, "auto_save": 0, "enabled": 1, "interval_minutes": 360,
@@ -466,7 +469,7 @@ def _clean_watch(data: dict) -> dict:
             elif f in ("allow_archive", "auto_save", "enabled"):
                 v = 1 if v in (True, 1, "1", "true", "True", "on") else 0
             elif f in ("title", "douban_id", "year", "kind", "keywords", "aliases", "unit_mode",
-                       "pubdate", "cover_url",
+                       "pubdate", "skip_units", "cover_url",
                        "target_dir", "target_fid", "include_words", "exclude_words", "quality_pref"):
                 v = str(v if v is not None else "").strip()
             out[f] = v

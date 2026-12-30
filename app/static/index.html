@@ -449,6 +449,8 @@ footer.foot{color:var(--ink-3);font-size:var(--fs-12);text-align:center;margin-t
 .wl-title{font-size:var(--fs-13);font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .wl-meta{font-size:var(--fs-12);color:var(--ink-3);margin-top:var(--s-1)}
 .wl-act{display:flex;gap:var(--s-2);flex:none}
+.watched-grid{display:flex;flex-wrap:wrap;gap:var(--s-1);max-height:280px;overflow:auto}
+.watched-grid .chip{min-width:44px;justify-content:center}
 @media (prefers-reduced-motion:reduce){
   *{animation-duration:.001ms !important;animation-iteration-count:1 !important;transition-duration:.001ms !important}
 }
@@ -866,6 +868,29 @@ footer.foot{color:var(--ink-3);font-size:var(--fs-12);text-align:center;margin-t
 </div>
 
 <!-- 通用确认弹窗：危险操作二次确认 -->
+<div class="mask" id="mWatched" role="dialog" aria-modal="true" aria-labelledby="watchedTitle">
+  <div class="modal">
+    <div class="modal-head"><h3 id="watchedTitle">标记已看集数</h3><button class="x" type="button" aria-label="关闭弹窗" onclick="closeModal('mWatched')">×</button></div>
+    <div class="modal-body">
+      <div class="hint">标记后这些集在后续的转存、下载与追更里都不再处理；取消勾选即可恢复。已经在网盘或本地的那几集不会被动。</div>
+      <div class="input-row mt-3">
+        <input id="watchedInput" aria-label="快速输入集数" placeholder="快速输入：如 1-10, 15" onkeydown="if(event.key==='Enter')applyWatchedInput()">
+        <button class="btn" type="button" onclick="applyWatchedInput()">应用</button>
+      </div>
+      <div class="watched-grid mt-3" id="watchedGrid"></div>
+      <div class="row-end mt-3">
+        <span class="muted small push" id="watchedCount"></span>
+        <button class="btn sm ghost" type="button" onclick="extendWatched()">更多 +20</button>
+        <button class="btn sm ghost" type="button" onclick="clearWatched()">清空</button>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn" type="button" onclick="closeModal('mWatched')">取消</button>
+      <button class="btn primary" id="watchedSave" type="button" onclick="saveWatched()">保存</button>
+    </div>
+  </div>
+</div>
+
 <div class="mask" id="mWatchlist" role="dialog" aria-modal="true" aria-labelledby="wlTitle">
   <div class="modal wide">
     <div class="modal-head"><h3 id="wlTitle">我的片单</h3><button class="x" type="button" aria-label="关闭弹窗" onclick="closeModal('mWatchlist')">×</button></div>
@@ -1421,6 +1446,7 @@ function renderWatches(){
           "<span>每 " + (w.interval_minutes || 360) + " 分钟</span>" +
           "<span>" + (w.auto_save ? "自动转存开" : "自动转存关") + "</span>" +
           (w.keywords && w.keywords !== w.title ? '<span>关键词 ' + esc(w.keywords) + "</span>" : "") +
+          (w.skip_units ? '<span class="pill">已看 ' + w.skip_units.split(",").length + " 集</span>" : "") +
         "</div>" + last +
       "</div>" +
       '<div class="wact">' +
@@ -1428,7 +1454,8 @@ function renderWatches(){
         '<button type="button" class="btn primary" aria-label="追更 ' + esc(w.title) + '" ' + (running ? "disabled" : "") + ' onclick="startRun(' + Number(w.id) + ', false)">追更</button></div>' +
         '<div class="row"><button type="button" class="btn sm" aria-label="下载 ' + esc(w.title) + '" onclick="downloadWatch(' + Number(w.id) + ')">下载</button>' +
         '<button type="button" class="btn sm" aria-label="编辑 ' + esc(w.title) + '" onclick="openEditor(' + Number(w.id) + ')">编辑</button>' +
-        '<button type="button" class="btn sm" aria-label="统一命名 ' + esc(w.title) + '" onclick="normalizeNames(' + Number(w.id) + ')">命名</button></div>' +
+        '<button type="button" class="btn sm" aria-label="统一命名 ' + esc(w.title) + '" onclick="normalizeNames(' + Number(w.id) + ')">命名</button>' +
+        '<button type="button" class="btn sm" aria-label="标记已看集数 ' + esc(w.title) + '" onclick="openWatched(' + Number(w.id) + ')">已看</button></div>' +
         '<div class="row"><button type="button" class="btn sm ghost" aria-label="' + (w.enabled ? "暂停 " : "启用 ") + esc(w.title) + '" onclick="toggleEnabled(' + Number(w.id) + ')">' + (w.enabled ? "暂停" : "启用") + '</button>' +
         '<button type="button" class="btn sm ghost" aria-label="重置 ' + esc(w.title) + '" onclick="openResetModal(' + Number(w.id) + ')">重置</button>' +
         '<button type="button" class="btn sm ghost err-text" aria-label="删除 ' + esc(w.title) + '" onclick="openDeleteModal(' + Number(w.id) + ')">删除</button></div>' +
@@ -2371,7 +2398,7 @@ document.addEventListener("keydown", function(e){
   if (top === "mConfirm") confirmClose(false);
   else closeModal(top);
 });
-["mRun", "mPicker", "mEditor", "mBind", "mFs", "mDelete", "mReset", "mLogs", "mWatchlist", "mCmd", "mConfirm"].forEach(function(id){
+["mRun", "mPicker", "mEditor", "mBind", "mFs", "mDelete", "mReset", "mLogs", "mWatchlist", "mWatched", "mCmd", "mConfirm"].forEach(function(id){
   $(id).addEventListener("mousedown", function(e){
     if (e.target !== $(id)) return;
     if (id === "mConfirm") confirmClose(false); else closeModal(id);
@@ -2448,6 +2475,82 @@ async function changePassword(){
 }
 
 
+
+
+/* ---------------- 已看集数（跳过） ---------------- */
+var WATCHED = { id: null, sel: {}, max: 40, others: "", season: 1 };
+function watchedParse(text){
+  var out = {};
+  (text || "").split(/[,，;；、\s]+/).forEach(function(tok){
+    if (!tok) return;
+    var m = /^第?(\d{1,4})(?:[-~至到—](\d{1,4}))?集?$/.exec(tok);
+    if (!m) return;
+    var a = parseInt(m[1], 10), b = m[2] ? parseInt(m[2], 10) : a;
+    var lo = Math.min(a, b), hi = Math.min(Math.max(a, b), lo + 500);
+    for (var n = lo; n <= hi; n++){ if (n >= 1 && n <= 2000) out[n] = true; }
+  });
+  return out;
+}
+function openWatched(id){
+  var w = S.watches.filter(function(x){ return x.id === id; })[0];
+  if (!w) return;
+  WATCHED.id = id;
+  WATCHED.season = Number(w.season || 1);
+  WATCHED.sel = {};
+  WATCHED.others = [];
+  var maxSel = 0;
+  (w.skip_units || "").split(",").filter(Boolean).forEach(function(u){
+    var m = /^S(\d+)E(\d+)$/.exec(u);
+    if (!m) return;
+    if (Number(m[1]) !== WATCHED.season){ WATCHED.others.push(u); return; }
+    var ep = Number(m[2]);
+    WATCHED.sel[ep] = true;
+    if (ep > maxSel) maxSel = ep;
+  });
+  WATCHED.max = Math.max(40, Number(w.expected_episodes || 0), maxSel);
+  $("watchedTitle").textContent = "标记已看集数 · 《" + w.title + "》";
+  $("watchedInput").value = "";
+  renderWatched();
+  openModal("mWatched");
+}
+function renderWatched(){
+  var html = "";
+  for (var n = 1; n <= WATCHED.max; n++){
+    html += '<button type="button" class="chip' + (WATCHED.sel[n] ? " on" : "") + '" aria-pressed="' +
+      (WATCHED.sel[n] ? "true" : "false") + '" aria-label="第 ' + n + ' 集" onclick="toggleWatched(' + n + ')">' + n + "</button>";
+  }
+  $("watchedGrid").innerHTML = html;
+  var count = Object.keys(WATCHED.sel).filter(function(k){ return WATCHED.sel[k]; }).length;
+  $("watchedCount").textContent = count ? ("已选 " + count + " 集") : "尚未标记";
+}
+function toggleWatched(n){ WATCHED.sel[n] = !WATCHED.sel[n]; renderWatched(); }
+function extendWatched(){ WATCHED.max += 20; renderWatched(); }
+function clearWatched(){ WATCHED.sel = {}; $("watchedInput").value = ""; renderWatched(); }
+function applyWatchedInput(){
+  var picked = watchedParse($("watchedInput").value);
+  var keys = Object.keys(picked);
+  if (!keys.length){ toast("没识别出集数，用「1-10, 15」这种写法", "error"); return; }
+  keys.forEach(function(k){ WATCHED.sel[k] = true; });
+  var maxSel = Math.max.apply(null, keys.map(Number));
+  if (maxSel > WATCHED.max) WATCHED.max = maxSel;
+  $("watchedInput").value = "";
+  renderWatched();
+}
+async function saveWatched(){
+  var pad = function(n){ return (n < 10 ? "0" : "") + n; };
+  var units = Object.keys(WATCHED.sel).filter(function(k){ return WATCHED.sel[k]; }).map(function(n){
+    return "S" + pad(WATCHED.season) + "E" + pad(Number(n));
+  });
+  var payload = units.concat(WATCHED.others).join(",");     // 其它季的已看标记原样保留
+  var btn = $("watchedSave"); btn.classList.add("loading"); btn.disabled = true;
+  try {
+    await api("/api/watches/" + WATCHED.id, { method: "PUT", body: { skip_units: payload } });
+    closeModal("mWatched");
+    toast(units.length ? ("已标记 " + units.length + " 集为已看，后续不再处理") : "已清空已看标记", "ok");
+    await loadWatches();
+  } catch(e){ toast(e.message, "error"); }
+  finally { btn.classList.remove("loading"); btn.disabled = false; }
+}
 
 /* ---------------- 豆瓣想看订阅 ---------------- */
 var WL_TABS = [["waiting", "待处理"], ["needs_review", "待确认"], ["baseline", "历史基线"], ["added", "已加入"], ["ignored", "已忽略"]];

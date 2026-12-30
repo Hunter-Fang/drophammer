@@ -33,7 +33,7 @@ from typing import Callable
 import httpx
 
 from . import config, db, quark
-from .episode import canonical_file_name, is_archive, is_video, media_unit, parse_media
+from .episode import canonical_file_name, is_archive, is_video, media_unit, parse_media, parse_skip_text
 from .quark import DOWNLOAD_HEADERS, QuarkApiError, QuarkClient, normalize_dir
 
 log = logging.getLogger(config.APP_SLUG)
@@ -986,6 +986,7 @@ class Downloader:
         # 已有任务按「夸克原文件名」记住它的本地路径：升级后不因为改了命名规则就重下一遍
         known = {r["file_name"]: r for r in db.list_downloads(watch_id=watch_id, limit=2000)}
         used_paths: set[str] = set()
+        skip_units = set(parse_skip_text(watch.get("skip_units") or "", season))
         for it in items:
             name = str(it.get("file_name") or "")
             size = int(it.get("size") or 0)
@@ -994,6 +995,8 @@ class Downloader:
             total += 1
             mi = parse_media(name, season)
             unit = media_unit(unit_kind, mi) or ""
+            if unit and unit in skip_units:
+                continue                      # 用户标记「已看」的集：不再下载
             prev = known.get(name)
             if prev and prev.get("local_path"):
                 lp = str(prev["local_path"])

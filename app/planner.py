@@ -105,7 +105,8 @@ def _better(a: Entry, b: Entry | None) -> bool:
 
 def prepare_candidate(kind: str, default_season: int, pref: str, allow_archive: bool,
                       cand: Candidate, expected_episodes: int = 0,
-                      min_file_bytes: int = 0, align: AlignResult | None = None) -> PreparedCandidate:
+                      min_file_bytes: int = 0, align: AlignResult | None = None,
+                      skip_units: set[str] | None = None) -> PreparedCandidate:
     editions: dict[str, dict[str, Entry]] = {}
     movies: list[Entry] = []
     distinct_eps: set[str] = set()
@@ -135,6 +136,8 @@ def prepare_candidate(kind: str, default_season: int, pref: str, allow_archive: 
             unit = media_unit(kind, mi)          # 集号 / 日期（综艺日更）/ 分集
             if unit is None:
                 continue
+            if skip_units and unit in skip_units:
+                continue                      # 用户标记「已看」的集：不再转存
             if align is not None:
                 # 对不上号的单元先不转存：它很可能就是已经下过的某一集，只是这次没找到规律。
                 # 宁可少下一次，也不要重复下——运行详情里会列出来等人工确认。
@@ -262,12 +265,12 @@ def build_plan(kind: str, default_season: int, pref: str, allow_archive: bool,
                candidates: list[Candidate], existing: Existing,
                max_candidates: int = 4, max_saves: int = 0,
                expected_episodes: int = 0, min_file_bytes: int = 0,
-               align: AlignResult | None = None) -> Plan:
+               align: AlignResult | None = None, skip_units: set[str] | None = None) -> Plan:
     notes: list[str] = []
     prepared: list[PreparedCandidate] = [
         prepare_candidate(kind, default_season, pref, allow_archive, c,
                           expected_episodes=expected_episodes, min_file_bytes=min_file_bytes,
-                          align=align)
+                          align=align, skip_units=skip_units)
         for c in candidates
     ]
 
@@ -276,6 +279,8 @@ def build_plan(kind: str, default_season: int, pref: str, allow_archive: bool,
     for p in prepared:
         available |= p.units
         unaligned_skipped += p.unaligned_skipped
+    if skip_units:
+        notes.append(f"已按「已看」跳过 {len(skip_units)} 个单元，不再转存与下载")
     if align is not None and align.unaligned:
         notes.append(f"有 {len(align.unaligned)} 个单元对不上号（{'、'.join(align.unaligned[:6])}），"
                      "为避免重复转存已跳过；确认对应关系后可重新预览")

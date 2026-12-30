@@ -260,3 +260,13 @@ def test_subscription_and_watchlist_endpoints(monkeypatch):
     assert client.delete(f"/api/subscriptions/{sid}").json()["ok"] is True
     assert client.get("/api/watchlist").json()["items"] == []
     assert client.post(f"/api/subscriptions/{sid}/sync").status_code == 404
+
+
+def test_skip_units_are_normalised_on_save():
+    w = client.post("/api/watches", json=WATCH | {"skip_units": "1-3, 7"}).json()
+    assert w["skip_units"] == "S01E01,S01E02,S01E03,S01E07"
+    upd = client.put(f"/api/watches/{w['id']}", json={"skip_units": "第2集 S01E09-10"}).json()
+    assert upd["skip_units"] == "S01E02,S01E09,S01E10"
+    clear = client.put(f"/api/watches/{w['id']}", json={"skip_units": ""}).json()
+    assert clear["skip_units"] == ""
+    client.delete(f"/api/watches/{w['id']}?scope=record")

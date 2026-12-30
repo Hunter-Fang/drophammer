@@ -24,7 +24,7 @@ from pydantic import BaseModel
 
 from . import auth, backup, config, db, douban, quark, subscription
 from .align import align, items_from_paths, resolve
-from .episode import canonical_file_name
+from .episode import canonical_file_name, format_skip_units, parse_skip_text
 from .douban import DoubanError
 from .douban_list import DoubanListError
 from .downloader import (
@@ -482,6 +482,7 @@ class WatchIn(BaseModel):
     kind: str = "tv"
     season: int = 1
     keywords: str = ""
+    skip_units: str = ""
     aliases: str = ""
     expected_episodes: int = 0
     duration_minutes: int = 0
@@ -505,6 +506,7 @@ class WatchPatch(BaseModel):
     kind: str | None = None
     season: int | None = None
     keywords: str | None = None
+    skip_units: str | None = None
     aliases: str | None = None
     expected_episodes: int | None = None
     duration_minutes: int | None = None
@@ -597,6 +599,10 @@ def _validate_watch_payload(data: dict) -> dict:
     for f in ("expected_episodes", "duration_minutes"):
         if data.get(f) is not None:
             data[f] = max(0, min(5000, int(data[f] or 0)))
+    if data.get("skip_units") is not None:
+        # 「1-10, 15」这类输入统一规范成 S01E01,S01E02… 存库
+        season = int(data.get("season") or 1)
+        data["skip_units"] = format_skip_units(parse_skip_text(str(data["skip_units"] or ""), season))
     return data
 
 
