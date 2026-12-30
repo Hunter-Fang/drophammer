@@ -18,7 +18,8 @@ from .douban_list import DoubanListError, DoubanRateLimitError, extract_user_id,
 from .quark import normalize_dir
 
 MANUAL_COOLDOWN = 15.0
-AUTO_COOLDOWN = 600.0
+AUTO_MIN_GAP = 600.0            # 自动同步的最小间隔（秒），实际按订阅的 interval_hours
+DEFAULT_INTERVAL_HOURS = 1
 BACKOFF_BASE = 1800.0
 BACKOFF_MAX = 7200.0
 
@@ -40,7 +41,7 @@ def _default_target_dir(title: str, year: str) -> str:
 # ------------------------------------------------------------------ 订阅
 
 def create_subscription(raw: str, statuses=("wish",), auto_add: bool = True,
-                        import_history: bool = False) -> dict:
+                        import_history: bool = False, interval_hours: int = DEFAULT_INTERVAL_HOURS) -> dict:
     user_id = extract_user_id(raw)
     for sub in db.list_subscriptions():
         if sub["user_id"] == user_id:
@@ -48,6 +49,7 @@ def create_subscription(raw: str, statuses=("wish",), auto_add: bool = True,
     statuses = [s for s in statuses if s in ("wish", "do", "collect")] or ["wish"]
     sub = db.create_subscription({
         "user_id": user_id, "statuses": ",".join(statuses),
+        "interval_hours": max(1, min(720, int(interval_hours or DEFAULT_INTERVAL_HOURS))),
         "auto_add": 1 if auto_add else 0, "import_history": 1 if import_history else 0,
         "enabled": 1, "initialized": 0, "message": "已绑定，正在建立基线…",
     })
@@ -70,7 +72,7 @@ def sync(sid: int, manual: bool = True) -> dict:
             raise DoubanListError("豆瓣片单正在同步中，请稍候")
         if not manual and now < float(sub.get("backoff_until") or 0):
             raise DoubanListError("豆瓣反爬退避冷却中，请稍后再试")
-        cooldown = MANUAL_COOLDOWN if manual else AUTO_COOLDOWN
+        cooldown = MANUAL_COOLDOWN if manual else AUTO_MIN_GAP
         elapsed = now - float(sub.get("last_attempt") or 0)
         if elapsed < cooldown:
             wait = max(1, int(cooldown - elapsed))
@@ -189,8 +191,14 @@ def ingest(sub: dict, items: list[dict], snapshot: dict, nickname: str) -> dict:
             "needs_review": review, "auto_added": auto_added, "message": " · ".join(parts)}
 
 
+def next_sync_at(sub: dict) -> float:
+    """这条订阅下一次自动同步的时刻（Unix 秒）。"""
+    hours = max(1, int(sub.get("interval_hours") or DEFAULT_INTERVAL_HOURS))
+    return float(sub.get("last_attempt") or 0) + hours * 3600.0
+
+
 def sync_due() -> int:
-    """后台定时调用：到点且不在退避中的订阅各同步一次。"""
+    """后台定时调用：到了「同步间隔」且不在退避中的订阅各同步一次。"""
     n = 0
     now = time.time()
     for sub in db.list_subscriptions():
@@ -198,7 +206,7 @@ def sync_due() -> int:
             continue
         if now < float(sub.get("backoff_until") or 0):
             continue
-        if now - float(sub.get("last_attempt") or 0) < AUTO_COOLDOWN:
+        if now < next_sync_at(sub):
             continue
         try:
             sync(int(sub["id"]), manual=False)

@@ -179,3 +179,27 @@ def test_items_without_marked_date_stay_conservative(fake_douban):
     sub = subscription.create_subscription("ahbei")
     res = subscription.sync(int(sub["id"]))
     assert res["baseline"] == 1 and res["waiting"] == 0
+
+
+def test_auto_sync_respects_interval_hours(fake_douban):
+    """自动同步按订阅的「同步间隔」走：没到点不抓，到点才抓。"""
+    fake_douban["items"] = [_item(1, "旧片", "2020-01-01")]
+    sub = subscription.create_subscription("ahbei", interval_hours=6)
+    assert db.get_subscription(int(sub["id"]))["interval_hours"] == 6
+    subscription.sync(int(sub["id"]))                      # 手动同步一次
+    calls_before = fake_douban["calls"]
+    assert subscription.sync_due() == 0                     # 刚同步过，远没到 6 小时
+    assert fake_douban["calls"] == calls_before
+    # 把上次尝试时间拨回 7 小时前 → 到点了
+    db.update_subscription(int(sub["id"]), {"last_attempt": time.time() - 7 * 3600})
+    assert subscription.sync_due() == 1
+    assert fake_douban["calls"] == calls_before + 1
+
+
+def test_default_interval_is_one_hour(fake_douban):
+    fake_douban["items"] = [_item(1, "旧片", "2020-01-01")]
+    sub = subscription.create_subscription("ahbei")
+    assert db.get_subscription(int(sub["id"]))["interval_hours"] == 1
+    subscription.sync(int(sub["id"]))
+    db.update_subscription(int(sub["id"]), {"last_attempt": time.time() - 3600 - 5})
+    assert subscription.sync_due() == 1                      # 1 小时到点即同步

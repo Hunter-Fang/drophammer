@@ -526,6 +526,7 @@ class SubscriptionIn(BaseModel):
     raw: str = ""                     # 豆瓣主页链接 / App 分享文本 / ID
     user_id: str = ""
     statuses: list[str] = ["wish"]
+    interval_hours: int = 1
     auto_add: bool = True
     import_history: bool = False
     enabled: bool = True
@@ -533,6 +534,7 @@ class SubscriptionIn(BaseModel):
 
 class SubscriptionPatch(BaseModel):
     statuses: list[str] | None = None
+    interval_hours: int | None = None
     auto_add: bool | None = None
     import_history: bool | None = None
     enabled: bool | None = None
@@ -988,6 +990,7 @@ def subscriptions_list():
     subs = db.list_subscriptions()
     for sub in subs:
         sub["counts"] = db.watchlist_counts(int(sub["id"]))
+        sub["next_sync_at"] = subscription.next_sync_at(sub)
     return {"subscriptions": subs}
 
 
@@ -996,7 +999,8 @@ def subscriptions_create(body: SubscriptionIn):
     raw = (body.raw or body.user_id or "").strip()
     if not raw:
         raise HTTPException(400, "请粘贴豆瓣个人主页链接或豆瓣 ID")
-    sub = subscription.create_subscription(raw, body.statuses, body.auto_add, body.import_history)
+    sub = subscription.create_subscription(raw, body.statuses, body.auto_add, body.import_history,
+                                           body.interval_hours)
     try:
         result = subscription.sync(int(sub["id"]), manual=True)     # 绑定后立刻建基线
     except DoubanListError as e:
@@ -1015,6 +1019,8 @@ def subscriptions_update(sid: int, body: SubscriptionPatch):
         v = getattr(body, f)
         if v is not None:
             patch[f] = 1 if v else 0
+    if body.interval_hours is not None:
+        patch["interval_hours"] = max(1, min(720, int(body.interval_hours or 1)))
     return {"ok": True, "subscription": db.update_subscription(sid, patch)}
 
 

@@ -441,6 +441,7 @@ footer.foot{color:var(--ink-3);font-size:var(--fs-12);text-align:center;margin-t
 .sub-meta{display:flex;align-items:center;gap:var(--s-4);flex-wrap:wrap;margin-top:var(--s-2);font-size:var(--fs-12);color:var(--ink-2)}
 .sub-meta b{color:var(--ink);font-weight:600}
 .sub-opt{display:flex;align-items:center;gap:var(--s-2);margin-top:var(--s-3);padding-top:var(--s-3);border-top:1px solid var(--line-2);font-size:var(--fs-13)}
+.sub-opt input.num{width:76px;padding:var(--s-1) var(--s-2)}
 .wl-item{display:flex;align-items:center;gap:var(--s-3);padding:var(--s-3) 0;border-bottom:1px solid var(--line-2)}
 .wl-item:last-child{border-bottom:0}
 .wl-cover{width:44px;height:62px;border-radius:var(--r-xs);background:var(--hover);flex:none;overflow:hidden}
@@ -2573,7 +2574,7 @@ function renderSubPanel(){
       '<span class="muted small">在豆瓣点一下「想看」，这里自动把它变成追更</span></div>' +
       '<div class="input-row mt-3"><input id="subRaw" aria-label="豆瓣个人主页链接或 ID" placeholder="粘贴豆瓣个人主页链接 / App 分享文本 / 豆瓣 ID" onkeydown="if(event.key===\'Enter\')bindSubscription()">' +
       '<button class="btn primary" id="subBindBtn" onclick="bindSubscription()">绑定</button></div>' +
-      '<div class="hint" id="subHint">绑定前标记的进「历史基线」，不会自动建追更；绑定后新标记的自动加入。片单需公开可见。</div></div>';
+      '<div class="hint" id="subHint">绑定前标记的进「历史基线」，不会自动建追更；绑定后新标记的自动加入。默认每 1 小时自动同步一次，可改。片单需公开可见。</div></div>';
     return;
   }
   var c = sub.counts || {};
@@ -2591,7 +2592,11 @@ function renderSubPanel(){
     (sub.message ? '<span class="muted">' + esc(sub.message) + '</span>' : '') + '</div>' +
     '<div class="sub-opt"><span>新想看自动加入追更</span><span class="muted small">关：只进片单，手动挑选</span>' +
     '<span class="push"></span>' +
-    '<button class="switch' + (sub.auto_add ? " on" : "") + '" role="switch" aria-checked="' + (sub.auto_add ? "true" : "false") + '" aria-label="新想看自动加入追更" onclick="toggleAutoAdd(' + Number(sub.id) + ', this)"></button></div></div>';
+    '<button class="switch' + (sub.auto_add ? " on" : "") + '" role="switch" aria-checked="' + (sub.auto_add ? "true" : "false") + '" aria-label="新想看自动加入追更" onclick="toggleAutoAdd(' + Number(sub.id) + ', this)"></button></div>' +
+    '<div class="sub-opt"><label for="subInterval">自动同步间隔</label>' +
+    '<input id="subInterval" class="num" type="number" min="1" max="720" step="1" value="' + Number(sub.interval_hours || 1) + '" aria-label="自动同步间隔（小时）" onchange="saveInterval(' + Number(sub.id) + ', this.value)">' +
+    '<span class="muted small">小时' + (sub.next_sync_at ? " · 下次同步 " + fmtTime(new Date(sub.next_sync_at * 1000).toISOString()) : "") + '</span>' +
+    '<span class="push"></span></div></div>';
 }
 async function bindSubscription(){
   var v = ($("subRaw").value || "").trim();
@@ -2622,6 +2627,16 @@ async function toggleAutoAdd(id, el){
     el.classList.toggle("on", on); el.setAttribute("aria-checked", on ? "true" : "false");
     toast(on ? "新想看将自动加入追更" : "已改为手动挑选", "ok");
   } catch(e){ toast(e.message, "error"); }
+}
+async function saveInterval(id, value){
+  var n = parseInt(value, 10);
+  if (isNaN(n) || n < 1){ n = 1; }
+  if (n > 720){ n = 720; }
+  try {
+    await api("/api/subscriptions/" + id, { method: "PUT", body: { interval_hours: n } });
+    toast("已设为每 " + n + " 小时自动同步", "ok");
+    await loadSubscriptions();
+  } catch(e){ toast(e.message, "error"); await loadSubscriptions(); }
 }
 async function unbindSubscription(id){
   var ok = await confirmDialog({ title: "解除豆瓣绑定？", text: "片单记录会一并删除；已经建好的追更不受影响。", okText: "解除绑定", danger: true });

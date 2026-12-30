@@ -86,6 +86,7 @@ CREATE TABLE IF NOT EXISTS douban_subscriptions (
     user_id TEXT NOT NULL,
     nickname TEXT NOT NULL DEFAULT '',
     statuses TEXT NOT NULL DEFAULT 'wish',
+    interval_hours INTEGER NOT NULL DEFAULT 1,
     enabled INTEGER NOT NULL DEFAULT 1,
     auto_add INTEGER NOT NULL DEFAULT 1,
     import_history INTEGER NOT NULL DEFAULT 0,
@@ -244,6 +245,10 @@ def init_db() -> None:
         }.items():
             if col not in cols:
                 conn.execute(f"ALTER TABLE watches ADD COLUMN {col} {ddl}")
+        # 1.7.1 起片单订阅多了「同步间隔」
+        sub_cols = {r["name"] for r in conn.execute("PRAGMA table_info(douban_subscriptions)")}
+        if sub_cols and "interval_hours" not in sub_cols:
+            conn.execute("ALTER TABLE douban_subscriptions ADD COLUMN interval_hours INTEGER NOT NULL DEFAULT 1")
     _harden_permissions()
 
 
@@ -627,7 +632,7 @@ def save_aliases(watch_id: int, pairs: list[tuple[str, str, str]]) -> int:
 
 # ---------------------------------------------------------------- 豆瓣片单订阅
 
-SUB_FIELDS = ("user_id", "nickname", "statuses", "enabled", "auto_add", "import_history",
+SUB_FIELDS = ("user_id", "nickname", "statuses", "interval_hours", "enabled", "auto_add", "import_history",
               "initialized", "baseline_date", "last_attempt", "last_sync", "backoff_until",
               "fail_streak", "message", "snapshot")
 
@@ -644,6 +649,8 @@ def _clean_sub(data: dict) -> dict:
             v = float(v or 0)
         elif f == "fail_streak":
             v = int(v or 0)
+        elif f == "interval_hours":
+            v = max(1, min(720, int(v or 1)))
         else:
             v = str(v if v is not None else "").strip()
         out[f] = v

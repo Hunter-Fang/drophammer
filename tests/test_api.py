@@ -270,3 +270,23 @@ def test_skip_units_are_normalised_on_save():
     clear = client.put(f"/api/watches/{w['id']}", json={"skip_units": ""}).json()
     assert clear["skip_units"] == ""
     client.delete(f"/api/watches/{w['id']}?scope=record")
+
+
+def test_subscription_interval_hours():
+    from app import subscription
+    monkey_items = [{"subject_id": "1", "title": "旧片", "year": 2020, "cover": "",
+                     "marked_date": "2020-01-01", "douban_status": "wish"}]
+    import app.subscription as sub_mod
+    orig = sub_mod.fetch_list
+    sub_mod.fetch_list = lambda uid, statuses=("wish",), **kw: (
+        monkey_items, {"visible": 1, "declared": 1, "visibility_gap": False}, "测试")
+    try:
+        r = client.post("/api/subscriptions", json={"raw": "ahbei", "interval_hours": 3})
+        assert r.status_code == 200 and r.json()["subscription"]["interval_hours"] == 3
+        sid = r.json()["subscription"]["id"]
+        assert client.get("/api/subscriptions").json()["subscriptions"][0]["next_sync_at"] > 0
+        assert client.put(f"/api/subscriptions/{sid}", json={"interval_hours": 999}).json()["subscription"]["interval_hours"] == 720
+        assert client.put(f"/api/subscriptions/{sid}", json={"interval_hours": 0}).json()["subscription"]["interval_hours"] == 1
+        client.delete(f"/api/subscriptions/{sid}")
+    finally:
+        sub_mod.fetch_list = orig
