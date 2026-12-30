@@ -166,7 +166,7 @@ async def security_guard(request: Request, call_next):
                        f"{request.method} {path} · 用户 {identity.get('username') or identity.get('uid')}")
             return JSONResponse({"detail": "该操作需要飞牛管理员身份"}, status_code=403)
     response = await call_next(request)
-    if response.status_code == 404 and _log_404(path):
+    if response.status_code == 404 and not _expected_404(path) and _log_404(path):
         db.add_log("system", "warn", "收到无法路由的请求",
                    f"{request.method} {request.url.path} · root_path={request.scope.get('root_path', '')} "
                    f"· host={request.headers.get('host', '')} · ua={(request.headers.get('user-agent') or '')[:60]}")
@@ -204,10 +204,25 @@ def _needs_admin(method: str, path: str) -> bool:
     return any(m == method and rx.match(path) for m, rx in _ADMIN_RULES)
 
 
+# 剥掉网关前缀后必须原样保留的静态入口：除首页外，本地自带的第三方库（/vendor）要照常路由。
+# 少了这一条，网关下的 /app/xxx/vendor/echarts.min.js 会被当成页面路径回落成 index.html，
+# 脚本拿到的其实是 HTML → ECharts / anime.js / Motion 全部加载失败（图表空白、动效失效）。
+_STATIC_ROOTS = ("vendor",)
+
+
+def _routable(segs: list[str]) -> bool:
+    """剥掉前缀后的路径段能不能直接交给路由（而不是回落到单页应用入口）。"""
+    if not segs:
+        return True
+    if segs[0] == "api" or segs[0] in _STATIC_ROOTS:
+        return True
+    return segs == ["index.html"]
+
+
 def _strip_gateway_prefix(request: Request) -> None:
     """网关转发时带着公开前缀（/app/xxx）；剥掉它，路由与前端都按无前缀工作。
 
-    - 剩下的是 /api/… → 剥到 /api/…（未知接口仍然 404，日志里能看到网关转了什么）
+    - 剩下的是 /api/…、/vendor/…、/index.html → 原样保留（未知接口仍然 404，日志里能看到网关转了什么）
     - 剩下的是页面路径 → 当成单页应用入口（"/"），前端自己路由
     平台规范化或改写了前缀也不会整页 Not Found。
     """
@@ -219,14 +234,13 @@ def _strip_gateway_prefix(request: Request) -> None:
         rest_segs = [x for x in (path[len(prefix):] or "/").split("/") if x]
         if "api" in rest_segs:                      # 平台在前缀后面又塞了路径段
             rest_segs = rest_segs[rest_segs.index("api"):]
-            scope["path"] = "/" + "/".join(rest_segs)
-        else:
-            scope["path"] = "/"                      # 页面路径 → 单页应用入口
+        scope["path"] = ("/" + "/".join(rest_segs)) if _routable(rest_segs) else "/"
         scope["root_path"] = (scope.get("root_path") or "") + prefix
         return
     if segs and segs[0] == "app":
         for k in range(1, len(segs)):
-            if segs[k] == "api":
+            # 前缀里出现 api 或本地静态目录：从那一段开始原样交给路由
+            if segs[k] == "api" or segs[k] in _STATIC_ROOTS:
                 scope["path"] = "/" + "/".join(segs[k:])
                 scope["root_path"] = (scope.get("root_path") or "") + "/" + "/".join(segs[:k])
                 return
@@ -246,6 +260,20 @@ def _log_404(path: str) -> bool:
         _404_seen.clear()
     _404_seen[path] = now
     return True
+
+
+# 这些接口本来就用 404 表示「没有这条资源」（封面取不到、目录不存在……），
+# 不该记成「收到无法路由的请求」——那条日志是留给网关/前缀配错时排查用的。
+_EXPECTED_404 = (
+    re.compile(r"^/api/watches/\d+/cover$"),
+    re.compile(r"^/api/cover$"),
+    re.compile(r"^/api/fs/(roots|dirs)$"),
+    re.compile(r"^/api/quark/dirs$"),
+)
+
+
+def _expected_404(path: str) -> bool:
+    return any(rx.match(path) for rx in _EXPECTED_404)
 
 
 def _is_public_path(path: str) -> bool:
@@ -1080,11 +1108,14 @@ def runs_list(limit: int = 30):
     out = []
     for r in db.list_runs(None, limit=min(100, max(1, limit))):
         detail = r.get("detail") or {}
+        # 详情里记了当时的剧名；缺失（老记录 / 详情被裁）时回落到当前追更名，
+        # 列表里就不会出现「追更#3」这种看不懂的占位
+        title = (detail.get("watch") or {}).get("title") or (db.get_watch(r["watch_id"]) or {}).get("title", "")
         out.append({
             "id": r["id"], "watch_id": r["watch_id"], "trigger": r["trigger"],
             "dry_run": bool(r["dry_run"]), "started_at": r["started_at"],
             "finished_at": r["finished_at"], "status": r["status"], "message": r["message"],
-            "watch_title": (detail.get("watch") or {}).get("title", ""),
+            "watch_title": title,
         })
     return {"runs": out}
 

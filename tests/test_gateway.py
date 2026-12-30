@@ -104,3 +104,19 @@ def test_unknown_paths_are_logged_for_diagnosis(gateway):
     assert c.get("/app/com.drophammer.app/api/nope", headers=ADMIN).status_code == 404
     rows = [r for r in db.list_logs(limit=20) if r["title"] == "收到无法路由的请求"]
     assert rows and "/api/nope" in rows[0]["detail"]
+
+
+def test_vendor_assets_survive_the_gateway_prefix(gateway):
+    """网关下的第三方库必须原样路由：回落到首页会让 ECharts/anime/Motion 全部加载失败。"""
+    c = TestClient(app)
+    prefix = config.GATEWAY_PREFIX
+    for p in (f"{prefix}/vendor/echarts.min.js",
+              "/app/com.drophammer.app/vendor/echarts.min.js",
+              "/app/com.drophammer.app/v2/vendor/anime.umd.min.js"):
+        r = c.get(p)
+        assert r.status_code == 200, p
+        assert "javascript" in r.headers["content-type"], p
+        assert not r.text.lstrip().startswith("<!DOCTYPE"), p
+    # 首页与 index.html 仍然是单页应用入口
+    assert c.get(f"{prefix}/index.html").status_code == 200
+    assert c.get(f"{prefix}/some/deep/link").status_code == 200
