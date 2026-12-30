@@ -9,6 +9,16 @@
       "gatewaySocket": "app.sock",
       "url": "/app/com.drophammer.app",
       "allUsers": true
+    },
+    "com.drophammer.app.Application2": {
+      "title": "大锤追更（备用入口）",
+      "icon": "images/icon_{0}.png",
+      "type": "iframe",
+      "protocol": "",
+      "gatewayPrefix": "/app/drophammer",
+      "gatewaySocket": "app.sock",
+      "url": "/app/drophammer",
+      "allUsers": true
     }
   }
 }
