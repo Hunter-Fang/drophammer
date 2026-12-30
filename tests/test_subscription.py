@@ -272,3 +272,17 @@ def test_watch_deleted_can_be_re_added_by_hand(fake_douban):
     db.delete_watch(int(item["watch_id"]))
     out = subscription.promote(int(item["id"]))
     assert out["ok"] and db.get_watchlist_item(int(item["id"]))["status"] == "added"
+
+
+def test_relink_prefers_linking_over_marking_deleted(fake_douban):
+    """「已加入」但没挂上追更、而同豆瓣 ID 的追更其实在：直接挂上，不来回翻状态。"""
+    fake_douban["items"] = [_item(1, "旧片", "2020-01-01")]
+    sub = subscription.create_subscription("ahbei")
+    subscription.sync(int(sub["id"]))
+    w = db.create_watch({"title": "旧片", "douban_id": "1", "target_dir": "/x"})
+    row = db.list_watchlist(int(sub["id"]))[0]
+    db.update_watchlist_item(int(row["id"]), status="added", watch_id=0)   # 没挂上
+    out = subscription.relink_orphans()
+    fresh = db.get_watchlist_item(int(row["id"]))
+    assert fresh["status"] == "added" and fresh["watch_id"] == int(w["id"])
+    assert out["orphans"] == 0 and out["relinked"] == 1

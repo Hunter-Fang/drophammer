@@ -280,11 +280,18 @@ def relink_orphans() -> dict:
     for it in db.list_watchlist():
         wid = int(it.get("watch_id") or 0)
         status = str(it.get("status") or "")
+        subject = str(it.get("subject_id") or "").strip()
         if status == "added" and wid not in alive:
-            db.update_watchlist_item(int(it["id"]), status=STATUS_WATCH_DELETED, watch_id=0)
-            orphans += 1
+            # 先看同豆瓣 ID 的追更在不在：在就直接挂上（避免「已加入 ↔ 追更已删除」来回翻）
+            new_id = by_subject.get(subject)
+            if new_id:
+                db.update_watchlist_item(int(it["id"]), status="added", watch_id=new_id)
+                relinked += 1
+            else:
+                db.update_watchlist_item(int(it["id"]), status=STATUS_WATCH_DELETED, watch_id=0)
+                orphans += 1
         elif status == STATUS_WATCH_DELETED:
-            new_id = by_subject.get(str(it.get("subject_id") or "").strip())
+            new_id = by_subject.get(subject)
             if new_id:
                 db.update_watchlist_item(int(it["id"]), status="added", watch_id=new_id)
                 relinked += 1

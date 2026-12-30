@@ -519,7 +519,7 @@ footer.foot{color:var(--ink-3);font-size:var(--fs-12);text-align:center;margin-t
   <section id="secWatches">
     <div class="page-head">
       <h2>追更</h2><span class="sub" id="watchSub"></span>
-      <div class="right"><button class="btn primary" id="addWatchBtn" onclick="openEditor(null)">添加追更</button></div>
+      <div class="right"><button class="btn" id="reconcileBtn" onclick="refreshReconcile()">立即对账</button><button class="btn primary" id="addWatchBtn" onclick="openEditor(null)">添加追更</button></div>
     </div>
     <div id="restoreNotice"></div>
     <div id="subPanel" class="mb-3"></div>
@@ -1432,6 +1432,7 @@ function renderWatches(){
   $("watchSub").textContent = list.length ? (list.length + " 个，" + on + " 个启用") : "";
   if ($("navCountWatches")) $("navCountWatches").textContent = list.length ? String(list.length) : "";
   if ($("addWatchBtn")) $("addWatchBtn").classList.toggle("hidden", !list.length);
+  if ($("reconcileBtn")) $("reconcileBtn").classList.toggle("hidden", !list.length);
   if (!list.length){
     box.innerHTML = '<div class="panel empty">' + mascotHtml("sleep") +
       '<h3>还没有追更</h3><p>输入豆瓣影音 ID，自动找资源并只补缺失集数</p>' +
@@ -1443,6 +1444,27 @@ function renderWatches(){
   box.innerHTML = '<div class="panel wlist">' + list.map(function(w){
     var running = busyId && busyId === w.id;
     var ds = w.download_stats || {};
+    var rc = w.reconcile || {};
+    var cloudMissing = (rc.cloud_missing || []).length;
+    var localMissing = (rc.local_missing || []).length;
+    // 本地数字以「磁盘上实际存在的文件」为准；读不到本地（没配下载目录）才退回记录
+    var localN = rc.local_state === "ok" ? (rc.local_units || []).length : (ds.done || 0);
+    var badges = "";
+    if (rc.cloud_state === "ok" && cloudMissing){
+      badges += '<span class="pill warn">云端缺 ' + cloudMissing + " 集</span>";
+    } else if (rc.cloud_state !== "ok" && (rc.recorded_units || []).length){
+      badges += '<span class="pill">云端未知</span>';
+    }
+    if (rc.local_state === "ok" && localMissing){
+      badges += '<span class="pill warn">本地缺 ' + localMissing + " 集</span>";
+    }
+    var fixRow = "";
+    if (cloudMissing || localMissing){
+      fixRow = '<div class="row">' +
+        (cloudMissing ? '<button type="button" class="btn sm" aria-label="补转存 ' + esc(w.title) + '" onclick="repairWatch(' + Number(w.id) + ', {cloud:true})">补转存</button>' : "") +
+        (localMissing ? '<button type="button" class="btn sm" aria-label="重下缺失 ' + esc(w.title) + '" onclick="repairWatch(' + Number(w.id) + ', {local:true})">重下缺失</button>' : "") +
+        "</div>";
+    }
     var more = '<span class="wmore">' +
       '<button type="button" class="btn sm ghost" aria-label="' + (w.enabled ? "暂停 " : "启用 ") + esc(w.title) + '" onclick="toggleEnabled(' + Number(w.id) + ')">' + (w.enabled ? "暂停" : "启用") + '</button>' +
       '<button type="button" class="btn sm ghost" aria-label="重置 ' + esc(w.title) + '" onclick="openResetModal(' + Number(w.id) + ')">重置</button>' +
@@ -1470,7 +1492,7 @@ function renderWatches(){
         '<div class="wmeta">' +
           '<span class="mono dir">' + esc(w.target_dir || "（未设置目录）") + "</span>" +
           "<span>网盘 <b>" + (w.saved_count || 0) + "</b> 集</span>" +
-          "<span>本地 <b>" + (ds.done || 0) + "</b> 集</span>" +
+          "<span>本地 <b>" + localN + "</b> 集</span>" + badges +
           "<span>每 " + (w.interval_minutes || 360) + " 分钟</span>" +
           "<span>" + (w.auto_save ? "自动转存开" : "自动转存关") + "</span>" +
           (w.keywords && w.keywords !== w.title ? '<span>关键词 ' + esc(w.keywords) + "</span>" : "") +
@@ -1484,11 +1506,45 @@ function renderWatches(){
         '<button type="button" class="btn" aria-label="编辑 ' + esc(w.title) + '" onclick="openEditor(' + Number(w.id) + ')">编辑</button>' +
         '<button type="button" class="btn" aria-label="统一命名 ' + esc(w.title) + '" onclick="normalizeNames(' + Number(w.id) + ')">命名</button>' +
         '<button type="button" class="btn" aria-label="标记已看集数 ' + esc(w.title) + '" onclick="openWatched(' + Number(w.id) + ')">已看</button></div>' +
+        fixRow +
       "</div>" +
     "</div>";
   }).join("") + "</div>";
   fxEnter(box.querySelectorAll(".witem"),
           "w:" + list.map(function(w){ return w.id + (w.enabled ? "" : "-off"); }).join(","));
+}
+/* ---------------- 四端对账：立即对账 + 一键修复 ---------------- */
+async function refreshReconcile(){
+  var btn = $("reconcileBtn");
+  if (btn){ btn.classList.add("loading"); btn.disabled = true; }
+  try {
+    var r = await api("/api/reconcile/refresh", { method: "POST" });
+    var s = r.summary || {}, parts = [];
+    if (s.cloud_missing) parts.push("云端缺 " + s.cloud_missing + " 集");
+    if (s.local_missing) parts.push("本地缺 " + s.local_missing + " 集");
+    if (s.orphans) parts.push("片单「追更已删除」" + s.orphans + " 条");
+    toast(parts.length ? ("对账完成：" + parts.join(" · ")) : "对账完成：四端一致", parts.length ? "" : "ok");
+    await loadWatches();
+    await loadSubscriptions();
+  } catch(e){ if (!(e && e.silent)) toast(e.message, "error"); }
+  finally { if (btn){ btn.classList.remove("loading"); btn.disabled = false; } }
+}
+async function repairWatch(id, opts){
+  var w = S.watches.filter(function(x){ return x.id === id; })[0];
+  if (!w) return;
+  var label = opts.cloud ? "补转存" : "重下缺失";
+  var ok = await confirmDialog({
+    title: "对「" + w.title + "」执行" + label + "？",
+    text: opts.cloud ? "会按夸克目录里实际存在的内容重新比对，把云端缺的集重新搜索并转存。"
+                     : "会把本地已经不存在的文件重新加入下载队列。",
+    okText: label
+  });
+  if (!ok) return;
+  try {
+    var r = await api("/api/watches/" + id + "/repair", { method: "POST", body: opts });
+    toast(opts.cloud ? "已开始补转存，跑完后刷新列表" : ("已重新排队 " + (r.requeued || 0) + " 个文件"), "ok");
+    await loadWatches();
+  } catch(e){ if (!(e && e.silent)) toast(e.message, "error"); }
 }
 async function normalizeNames(id){
   var w = S.watches.filter(function(x){ return x.id === id; })[0];
@@ -1872,6 +1928,18 @@ function renderRun(r){
         return "<tr><td>" + (c.share_url ? "<a href='" + esc(c.share_url) + "' target='_blank' rel='noreferrer'>" + esc((c.title || "").slice(0, 48)) + "</a>" : esc(c.title)) + "</td><td class='nowrap'>" + (c.units_covered || 0) + " / " + (c.units_total || 0) + "</td><td class='nowrap'>" + esc(c.quality_text || "—") + "</td><td>" + esc(c.skip_reason || "采用") + "</td></tr>";
       }).join("");
       h.push('<div class="sec-t">候选资源（按补缺能力排序）</div><div class="scroll-x"><table class="tbl"><thead><tr><th>分享</th><th>补缺 / 总集</th><th>清晰度</th><th>说明</th></tr></thead><tbody>' + crows + "</tbody></table></div>");
+    }
+  }
+  if (d.cloud_state){
+    var recUnits = d.recorded_units || [], cloudUnits = d.cloud_units || [];
+    var cloudMiss = d.cloud_state === "ok"
+      ? recUnits.filter(function(u){ return cloudUnits.indexOf(u) < 0; }) : [];
+    h.push('<div class="sec-t">四端对账</div><div class="kv">云端 ' +
+      (d.cloud_state === "ok" ? cloudUnits.length + " 集" : "未知（当时读不到夸克目录）") +
+      " · 记录 " + recUnits.length + " 集" +
+      (cloudMiss.length ? ' · <span class="pill warn">云端缺 ' + cloudMiss.length + " 集</span>" : "") + "</div>");
+    if (cloudMiss.length){
+      h.push('<div class="small muted mt-1">' + esc(cloudMiss.join("、")) + "</div>");
     }
   }
   if (d.align){
@@ -2591,9 +2659,9 @@ async function saveWatched(){
 }
 
 /* ---------------- 豆瓣想看订阅 ---------------- */
-var WL_TABS = [["waiting", "待处理"], ["needs_review", "待确认"], ["baseline", "历史基线"], ["added", "已加入"], ["ignored", "已忽略"]];
+var WL_TABS = [["waiting", "待处理"], ["needs_review", "待确认"], ["baseline", "历史基线"], ["added", "已加入"], ["ignored", "已忽略"], ["watch_deleted", "追更已删除"]];
 function subStatusLabel(st){
-  return ({ waiting: "待处理", needs_review: "待确认", baseline: "历史基线", added: "已加入", ignored: "已忽略" })[st] || st;
+  return ({ waiting: "待处理", needs_review: "待确认", baseline: "历史基线", added: "已加入", ignored: "已忽略", watch_deleted: "追更已删除" })[st] || st;
 }
 async function loadSubscriptions(){
   try {
@@ -2617,6 +2685,7 @@ function renderSubPanel(){
   var c = sub.counts || {};
   var stats = [["待处理", c.waiting], ["待确认", c.needs_review], ["历史基线", c.baseline],
                ["已加入", c.added], ["已忽略", c.ignored]]
+    .concat(c.watch_deleted ? [["追更已删除", c.watch_deleted]] : [])
     .map(function(x){ return "<span>" + x[0] + " <b>" + (x[1] || 0) + "</b></span>"; }).join("");
   box.innerHTML = '<div class="panel sub"><div class="sub-head"><b>豆瓣想看</b>' +
     '<span class="pill">' + esc(sub.nickname || sub.user_id) + '</span>' +
@@ -2705,8 +2774,9 @@ async function loadWatchlist(){
     } else {
       body.innerHTML = items.map(function(it){
         var acts = "";
-        if (it.status === "waiting" || it.status === "needs_review" || it.status === "baseline"){
-          acts += '<button type="button" class="btn sm primary" onclick="addWatchlistItem(' + Number(it.id) + ')">加入追更</button>';
+        if (it.status === "waiting" || it.status === "needs_review" || it.status === "baseline" || it.status === "watch_deleted"){
+          acts += '<button type="button" class="btn sm primary" onclick="addWatchlistItem(' + Number(it.id) + ')">' +
+            (it.status === "watch_deleted" ? "重新加入" : "加入追更") + '</button>';
         }
         if (it.status !== "added" && it.status !== "ignored"){
           acts += '<button type="button" class="btn sm ghost" onclick="ignoreWatchlistItem(' + Number(it.id) + ')">忽略</button>';
