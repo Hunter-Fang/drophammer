@@ -613,6 +613,25 @@ def list_runs(watch_id: int | None = None, limit: int = 20) -> list[dict]:
     return out
 
 
+def run_status_counts(limit: int = 200) -> dict[str, int]:
+    """最近 limit 次巡检的状态分布（只读 status 列，不解析 detail）。"""
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT status, COUNT(*) AS n FROM "
+            "(SELECT status FROM runs ORDER BY id DESC LIMIT ?) GROUP BY status",
+            (limit,),
+        ).fetchall()
+    return {str(r["status"]): int(r["n"]) for r in rows}
+
+
+def saved_counts() -> dict[int, int]:
+    """每个追更已转存的单元数。"""
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT watch_id, COUNT(*) AS n FROM saved_items GROUP BY watch_id").fetchall()
+    return {int(r["watch_id"]): int(r["n"]) for r in rows}
+
+
 def latest_run(watch_id: int) -> dict | None:
     runs = list_runs(watch_id, limit=1)
     return runs[0] if runs else None

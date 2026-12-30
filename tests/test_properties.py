@@ -672,3 +672,32 @@ def test_canonical_local_name_is_safe_and_keeps_extension(unit, ext):
     assert name.startswith("天赋 (2026)")
     assert not any(ch in name for ch in "/\\:*?\"<>|")
     assert name != f"原名{ext}"
+
+
+# ================================================================ 第三方前端库（bug：想用 CDN 结果断网/内网打不开）
+
+def test_vendor_libs_are_local_and_referenced():
+    """ECharts / anime.js / Motion 必须本地自带并被首页引用，不许打 CDN。"""
+    vendor = ROOT / "app" / "static" / "vendor"
+    names = ("echarts.min.js", "anime.umd.min.js", "motion.js")
+    for n in names:
+        assert (vendor / n).is_file(), n
+    html = HTML.read_text(encoding="utf-8")
+    for n in names:
+        assert n in html, n
+    for bad in ("cdn.jsdelivr", "unpkg.com", "cdnjs"):
+        assert bad not in html, bad
+
+
+def test_vendor_route_only_serves_whitelisted_files():
+    """vendor 路由不许被用来读别的文件（路径穿越、后缀白名单）。"""
+    from fastapi.testclient import TestClient
+    from app.main import app
+    c = TestClient(app)
+    assert c.get("/vendor/echarts.min.js").status_code == 200
+    assert c.get("/vendor/echarts.min.js").headers["content-type"].startswith("application/javascript")
+    # 穿越路径会被客户端规范化掉（落到鉴权 401）或被路由拒绝（404），绝不能返回文件内容
+    for bad in ("/vendor/../config.py", "/vendor/..%2Fconfig.py", "/vendor/data.db", "/vendor/nope.js"):
+        r = c.get(bad)
+        assert r.status_code in (401, 404), (bad, r.status_code)
+        assert "APP_NAME" not in r.text and "sqlite" not in r.text

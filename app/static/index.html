@@ -6,6 +6,28 @@
 <title>大锤追更 · DropHammer</title>
 <meta name="description" content="大锤追更（DropHammer）：飞牛 fnOS 上的夸克网盘自动追更工具，自动找资源、增量转存、下载到本地。">
 <meta name="theme-color" content="#f6f7f9">
+<script>
+/* 主题先落定，避免深色环境下白屏闪烁；第三方库（ECharts / anime.js / Motion）本地加载，带网关前缀 */
+(function(){
+  try {
+    var t = localStorage.getItem("dh_theme");
+    if (t === "dark" || t === "light") document.documentElement.setAttribute("data-theme", t);
+  } catch(e){}
+  var base = location.pathname.replace(/\/index\.html$/, "").replace(/\/+$/, "");
+  if (base === "/") base = "";
+  window.__DH_BASE__ = base;
+  var files = ["echarts.min.js", "anime.umd.min.js", "motion.js"], n = 0;
+  window.__DH_VENDOR__ = new Promise(function(res){
+    files.forEach(function(f){
+      var el = document.createElement("script");
+      el.src = base + "/vendor/" + f;
+      el.onload = el.onerror = function(){ if (++n === files.length) res(); };
+      document.head.appendChild(el);
+    });
+    setTimeout(res, 5000);
+  });
+})();
+</script>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%232563eb'/%3E%3Cpath d='M18 22h28v6H18zm0 12h20v6H18z' fill='%23fff'/%3E%3Ccircle cx='44' cy='43' r='7' fill='%2334d399'/%3E%3C/svg%3E">
 <style>
 :root{
@@ -39,7 +61,7 @@
   --shadow-pop:0 12px 32px -14px rgba(17,19,24,.32);
 }
 @media (prefers-color-scheme:dark){
-  :root{
+  :root:not([data-theme="light"]){
     --paper:#0f1115; --surface:#161a20; --surface-2:#1b2027; --hover:#1e242c;
     --ink:#e8eaee; --ink-2:#9aa3b2; --ink-3:#7d8697;
     --line:#272d36; --line-2:#20262e;
@@ -51,6 +73,19 @@
     --cat-tv:#6f92c4; --cat-movie:#a088c8; --cat-anime:#4fb5a8;
     --shadow-pop:0 12px 32px -14px rgba(0,0,0,.6);
   }
+}
+/* 手动切到深色：与系统偏好那套变量保持一致 */
+:root[data-theme="dark"]{
+  --paper:#0f1115; --surface:#161a20; --surface-2:#1b2027; --hover:#1e242c;
+  --ink:#e8eaee; --ink-2:#9aa3b2; --ink-3:#7d8697;
+  --line:#272d36; --line-2:#20262e;
+  --accent:#f0713a; --accent-strong:#c2410c; --accent-ink:#f59b6e; --accent-soft:#2a1a12;
+  --ok:#5fd08c; --ok-soft:#10241a;
+  --warn:#e8b25a; --warn-soft:#2a2012;
+  --err:#f28b8f; --err-soft:#2b1618;
+  --info:#9db8dd; --info-soft:#172231;
+  --cat-tv:#6f92c4; --cat-movie:#a088c8; --cat-anime:#4fb5a8;
+  --shadow-pop:0 12px 32px -14px rgba(0,0,0,.6);
 }
 *{box-sizing:border-box}
 /* 根滚动条不占位也不显示：各标签页内容高度不同，滚动条时有时无会让整页宽度来回跳 */
@@ -377,6 +412,29 @@ footer.foot{color:var(--ink-3);font-size:var(--fs-12);text-align:center;margin-t
 .notice.lead{font-size:var(--fs-13);color:var(--ink)}
 .tbl-wide{min-width:var(--tbl-min)}
 .scroll-x{overflow:auto}
+/* ---- 命令面板 / 图表 ---- */
+.kbd{font-family:ui-monospace,Consolas,monospace;font-size:var(--fs-11);color:var(--ink-3);border:1px solid var(--line);border-radius:var(--r-xs);padding:1px var(--s-1);background:var(--surface-2)}
+.cmdk{max-width:560px;overflow:hidden}
+.cmd-top{display:flex;align-items:center;gap:var(--s-2);padding:var(--s-3) var(--s-4);border-bottom:1px solid var(--line-2)}
+.cmd-top input{border:0;background:transparent;padding:var(--s-1) 0;font-size:var(--fs-15)}
+.cmd-top input:focus{box-shadow:none}
+.cmd-list{max-height:min(52vh,420px);overflow:auto;padding:var(--s-2)}
+.cmd-group{font-size:var(--fs-11);color:var(--ink-3);padding:var(--s-2) var(--s-2) var(--s-1)}
+.cmd-item{display:flex;align-items:center;gap:var(--s-3);padding:var(--s-2);border-radius:var(--r-sm);cursor:pointer}
+.cmd-item .lbl{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cmd-item .hint{color:var(--ink-3);font-size:var(--fs-12);max-width:42%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cmd-item:hover,.cmd-item[aria-selected="true"]{background:var(--hover)}
+.cmd-foot{display:flex;gap:var(--s-4);padding:var(--s-2) var(--s-4);border-top:1px solid var(--line-2);color:var(--ink-3);font-size:var(--fs-11)}
+.cmd-empty{padding:var(--s-6) var(--s-4);text-align:center;color:var(--ink-3);font-size:var(--fs-13)}
+.chart-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:var(--s-3)}
+.chart-card{padding:var(--s-4)}
+.chart-head{display:flex;align-items:baseline;gap:var(--s-2);margin-bottom:var(--s-2)}
+.chart-head b{font-size:var(--fs-13)}
+.chart-box{height:200px}
+.chart-empty{height:200px;display:flex;align-items:center;justify-content:center;color:var(--ink-3);font-size:var(--fs-12)}
+@media (prefers-reduced-motion:reduce){
+  *{animation-duration:.001ms !important;animation-iteration-count:1 !important;transition-duration:.001ms !important}
+}
 </style>
 </head>
 <body>
@@ -407,6 +465,8 @@ footer.foot{color:var(--ink-3);font-size:var(--fs-12);text-align:center;margin-t
       <span id="busyChip" class="busy" aria-live="polite"><svg class="mascot" data-mascot="work"></svg><span class="lbl">巡检中</span></span>
       <a class="icobtn" href="https://wj.qq.com/s2/29220868/qyjg/" target="_blank" rel="noreferrer" aria-label="打开问卷反馈"><span data-icon="chat"></span><span class="lbl">反馈</span></a>
       <button class="icobtn" onclick="openLogs()" aria-label="打开日志与诊断"><span data-icon="terminal"></span><span class="lbl">日志</span></button>
+      <button class="icobtn" id="cmdBtn" onclick="openCmd()" aria-label="打开命令面板" aria-keyshortcuts="Meta+K Control+K"><span data-icon="search"></span><span class="lbl">命令</span><kbd class="kbd">⌘K</kbd></button>
+      <button class="icobtn" id="themeBtn" onclick="cycleTheme()" aria-label="切换深浅色"><span data-icon="moon"></span></button>
       <button id="acctChip" class="acct" onclick="openBind()" aria-label="夸克网盘账号绑定"><span class="dot" id="acctDot" aria-hidden="true"></span><span id="acctText">未绑定夸克</span></button>
     </div>
   </div>
@@ -431,6 +491,10 @@ footer.foot{color:var(--ink-3);font-size:var(--fs-12);text-align:center;margin-t
       </div>
     </div>
     <div class="panel clip mb-3" id="dlHero"></div>
+    <div class="chart-grid mb-3">
+      <div class="panel chart-card"><div class="chart-head"><b>下载速度</b><span class="muted small" id="speedNow"></span></div><div class="chart-box" id="chartSpeed"></div></div>
+      <div class="panel chart-card"><div class="chart-head"><b>任务分布</b><span class="muted small">按状态</span></div><div class="chart-box" id="chartDlStatus"></div></div>
+    </div>
     <div class="chips mb-3" id="dlFilter"></div>
     <div class="panel clip" id="dlList"></div>
   </section>
@@ -439,6 +503,10 @@ footer.foot{color:var(--ink-3);font-size:var(--fs-12);text-align:center;margin-t
     <div class="page-head">
       <h2>运行记录</h2><span class="sub">每次预览与追更的完整过程</span>
       <div class="right"><button class="btn" id="runsRefreshBtn" onclick="loadRuns()">刷新</button></div>
+    </div>
+    <div class="chart-grid mb-3">
+      <div class="panel chart-card"><div class="chart-head"><b>巡检结果分布</b><span class="muted small">最近 200 次</span></div><div class="chart-box" id="chartRuns"></div></div>
+      <div class="panel chart-card"><div class="chart-head"><b>各剧已存集数</b><span class="muted small">转存记录</span></div><div class="chart-box" id="chartSaved"></div></div>
     </div>
     <div id="runList" class="panel scroll-x"></div>
   </section>
@@ -513,6 +581,18 @@ footer.foot{color:var(--ink-3);font-size:var(--fs-12);text-align:center;margin-t
         <div class="mt-4">
           <div class="tog-row"><div class="desc"><b>转存成功后自动下载到本地</b><span>开：每次追更转存新集后自动加入下载队列；关：只在追更卡片手动点下载</span></div><button class="switch" id="s-dl-auto" role="switch" aria-checked="false" aria-label="转存成功后自动下载到本地" onclick="toggleSwitch(this)"></button></div>
         </div>
+        </div>
+      </details>
+
+      <details class="set-fold">
+        <summary>外观<span class="fold-desc">深浅色主题</span></summary>
+        <div class="set-body">
+          <div class="field"><label for="s-theme">主题</label>
+            <select id="s-theme" onchange="setTheme(this.value)">
+              <option value="system">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option>
+            </select>
+            <div class="hint">深浅色会同步给图表；系统开启「减少动态效果」时界面动效会自动关闭。</div>
+          </div>
         </div>
       </details>
 
@@ -767,6 +847,18 @@ footer.foot{color:var(--ink-3);font-size:var(--fs-12);text-align:center;margin-t
 </div>
 
 <!-- 通用确认弹窗：危险操作二次确认 -->
+<div class="mask" id="mCmd" role="dialog" aria-modal="true" aria-label="命令面板">
+  <div class="modal cmdk">
+    <div class="cmd-top">
+      <span data-icon="search"></span>
+      <input id="cmdInput" role="combobox" aria-expanded="true" aria-controls="cmdList" aria-autocomplete="list" aria-label="输入命令或搜索" placeholder="搜索追更、跳转页面、执行操作…" autocomplete="off" spellcheck="false">
+      <kbd class="kbd">Esc</kbd>
+    </div>
+    <div class="cmd-list" id="cmdList" role="listbox" aria-label="命令"></div>
+    <div class="cmd-foot"><span>↑↓ 选择</span><span>↵ 执行</span><span>Esc 关闭</span></div>
+  </div>
+</div>
+
 <div class="mask" id="mConfirm" role="alertdialog" aria-modal="true" aria-labelledby="confirmTitle" aria-describedby="confirmText">
   <div class="modal narrow">
     <div class="modal-head"><h3 id="confirmTitle">请确认</h3><button class="x" type="button" aria-label="关闭弹窗" onclick="confirmClose(false)">×</button></div>
@@ -789,6 +881,7 @@ var S = {
   activeRun: null, myRunId: null, qr: null, qrTimer: null, qrTick: null,
   dl: null, dlStats: {}, dlTimer: null, dlFilter: "all",
   fsPath: "",
+  theme: "system", speedHist: [], metrics: null, cmd: { items: [], shown: [], active: 0 },
   delId: null, resetId: null, deleting: false, resetting: false,
   auth: { configured: false, mode: "login", serverMode: "both", isAdmin: false, username: "", source: "" }, authToken: "",
   base: "",
@@ -821,6 +914,9 @@ var ICONS = {
   tv: "M4 6h16v11H4zM9 20h6",
   film: "M4 5h16v14H4zM8 5v14M16 5v14M4 9h4M4 15h4M16 9h4M16 15h4",
   spark: "M12 3l2.3 5.2L20 9l-4.2 3.7L17 19l-5-2.8L7 19l1.2-6.3L4 9l5.7-.8z",
+  search: "M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM20 20l-4-4",
+  moon: "M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5z",
+  sun: "M12 5V3m0 18v-2M5 12H3m18 0h-2M6.3 6.3 4.9 4.9m14.2 14.2-1.4-1.4M6.3 17.7l-1.4 1.4m14.2-14.2-1.4 1.4M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8z",
 };
 function iconHtml(name, cls){
   var d = ICONS[name];
@@ -1188,12 +1284,13 @@ function switchTab(name){
   ["Watches", "Downloads", "Runs", "Settings"].forEach(function(k){
     var on = k.toLowerCase() === name;
     $("tab" + k).classList.toggle("active", on);
+    $("tab" + k).setAttribute("aria-selected", on ? "true" : "false");
     if (on) $("tab" + k).setAttribute("aria-current", "page");
     else $("tab" + k).removeAttribute("aria-current");
     $("sec" + k).classList.toggle("hidden", !on);
   });
   if (name === "downloads") loadDownloads(false);
-  if (name === "runs") loadRuns();
+  if (name === "runs"){ loadRuns(); loadMetrics(); }
   if (name === "settings"){ loadSettings(); loadBackup(); }
 }
 
@@ -1302,6 +1399,7 @@ function renderWatches(){
       "</div>" +
     "</div>";
   }).join("") + "</div>";
+  fxEnter(box.querySelectorAll(".witem"));
 }
 async function toggleEnabled(id){
   var w = S.watches.filter(function(x){ return x.id === id; })[0];
@@ -1443,7 +1541,9 @@ async function loadDownloads(showToast){
     S.dl = d; S.dlStats = d.stats || {};
     S.dlLoaded = true;
     setDlBadge(S.dlStats);
+    pushSpeed(d.total_speed || 0);
     renderDownloads();
+    renderCharts();
   } catch(e){
     if (e && e.silent) return;
     if (showToast || !S.dlLoaded) $("dlList").innerHTML = errorBlock(e.message || "加载失败", "loadDownloads(true)");
@@ -1529,6 +1629,8 @@ function renderDownloads(){
       '<div class="dl-act">' + act + "</div>" +
     "</div>";
   }).join("");
+  fxEnter($("dlList").querySelectorAll(".dl-task"));
+  $("dlHero").querySelectorAll(".metric b").forEach(function(b){ fxCount(b, Number(b.textContent || 0)); });
 }
 async function dlRetry(id){
   try { await api("/api/downloads/" + id + "/retry", { method: "POST" }); toast("已重新加入下载队列，将从断点继续", "ok"); loadDownloads(false); }
@@ -2198,7 +2300,7 @@ document.addEventListener("keydown", function(e){
   if (top === "mConfirm") confirmClose(false);
   else closeModal(top);
 });
-["mRun", "mPicker", "mEditor", "mBind", "mFs", "mDelete", "mLogs", "mConfirm"].forEach(function(id){
+["mRun", "mPicker", "mEditor", "mBind", "mFs", "mDelete", "mReset", "mLogs", "mCmd", "mConfirm"].forEach(function(id){
   $(id).addEventListener("mousedown", function(e){
     if (e.target !== $(id)) return;
     if (id === "mConfirm") confirmClose(false); else closeModal(id);
@@ -2274,6 +2376,318 @@ async function changePassword(){
   finally { if (btn){ btn.classList.remove("loading"); btn.disabled = false; } }
 }
 
+
+/* ---------------- 主题：跟随系统 / 手动深浅色 ---------------- */
+var THEME_KEY = "dh_theme";
+function resolvedTheme(){
+  if (S.theme === "light" || S.theme === "dark") return S.theme;
+  return (window.matchMedia && matchMedia("(prefers-color-scheme: dark)").matches) ? "dark" : "light";
+}
+function applyTheme(){
+  if (S.theme === "light" || S.theme === "dark") document.documentElement.setAttribute("data-theme", S.theme);
+  else document.documentElement.removeAttribute("data-theme");
+  var dark = resolvedTheme() === "dark";
+  var meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.setAttribute("content", dark ? "#0f1115" : "#f6f7f9");
+  var btn = $("themeBtn");
+  if (btn){ btn.setAttribute("aria-label", dark ? "切换到浅色" : "切换到深色"); btn.innerHTML = iconHtml(dark ? "sun" : "moon"); }
+  var sel = $("s-theme"); if (sel && sel.value !== S.theme) sel.value = S.theme;
+  renderCharts();
+}
+function setTheme(v){
+  S.theme = (v === "light" || v === "dark") ? v : "system";
+  try { localStorage.setItem(THEME_KEY, S.theme); } catch(e){}
+  applyTheme();
+}
+function cycleTheme(){ setTheme(resolvedTheme() === "dark" ? "light" : "dark"); }
+function initTheme(){
+  var t = "system";
+  try { t = localStorage.getItem(THEME_KEY) || "system"; } catch(e){}
+  S.theme = (t === "light" || t === "dark") ? t : "system";
+  if (window.matchMedia){
+    var mq = matchMedia("(prefers-color-scheme: dark)");
+    if (mq.addEventListener) mq.addEventListener("change", function(){ if (S.theme === "system") applyTheme(); });
+  }
+  applyTheme();
+}
+
+/* ---------------- 动效：anime.js 做入场与数字滚动，Motion 负责进入视口 ----------------
+   系统开启「减少动态效果」时全部跳过；动效只做反馈与层级切换，不做漂浮与发光。 */
+function motionOk(){ return !(window.matchMedia && matchMedia("(prefers-reduced-motion: reduce)").matches); }
+function fxEnter(els){
+  if (!motionOk() || !window.anime || !els || !els.length) return;
+  try {
+    anime.animate(els, { opacity: [0, 1], translateY: [8, 0], duration: 220, delay: anime.stagger(28), ease: "outCubic" });
+  } catch(e){}
+}
+function initPress(){
+  /* Motion.press：按钮按下时给一点点触感反馈（scale 0.97，90ms），松开回弹 */
+  if (!window.Motion || !motionOk()) return;
+  try {
+    Motion.press(document.body, function(el, startEvent){
+      var t = (startEvent && startEvent.target && startEvent.target.closest)
+        ? startEvent.target.closest(".btn, .icobtn, .chip, .acct") : null;
+      if (!t || t.disabled) return;
+      Motion.animate(t, { scale: 0.97 }, { duration: 0.09 });
+      return function(){ Motion.animate(t, { scale: 1 }, { duration: 0.18 }); };
+    });
+  } catch(e){}
+}
+function fxCount(el, to){
+  if (!el) return;
+  var had = el.getAttribute("data-v");
+  el.setAttribute("data-v", String(to));
+  if (had === null || !motionOk() || !window.anime || Number(had) === to){ el.textContent = String(to); return; }
+  var box = { v: Number(had) };
+  try {
+    anime.animate(box, { v: to, duration: 420, ease: "outCubic", onUpdate: function(){ el.textContent = String(Math.round(box.v)); } });
+  } catch(e){ el.textContent = String(to); }
+}
+
+/* ---------------- 命令面板：交互规范借鉴 cmdk（⌘K、模糊搜索、分组、方向键、aria-combobox） ---------------- */
+function cmdItems(){
+  var items = [];
+  function add(group, label, hint, run){ items.push({ group: group, label: label, hint: hint || "", run: run }); }
+  add("页面", "追更", "列表与预览", function(){ switchTab("watches"); });
+  add("页面", "下载", "队列与本地文件", function(){ switchTab("downloads"); });
+  add("页面", "运行记录", "每次巡检的完整过程", function(){ switchTab("runs"); });
+  add("页面", "设置", "目录、下载、安全与备份", function(){ switchTab("settings"); });
+  (S.watches || []).forEach(function(w){
+    add("追更", "预览《" + w.title + "》", "只看不存", function(){ startRun(w.id, true); });
+    add("追更", "追更《" + w.title + "》", "转存缺失集", function(){ startRun(w.id, false); });
+    add("追更", "下载《" + w.title + "》", "加入本地队列", function(){ downloadWatch(w.id); });
+    add("追更", "编辑《" + w.title + "》", w.target_dir || "", function(){ openEditor(w.id); });
+  });
+  add("操作", "打开日志与诊断", "", openLogs);
+  add("操作", "绑定夸克网盘", "", openBind);
+  add("操作", "立即备份", "数据快照", runBackup);
+  add("操作", "全部取消下载", "", dlCancelAll);
+  add("操作", "清空下载记录", "不删本地文件", clearDownloads);
+  add("外观", "切换深色 / 浅色", "", cycleTheme);
+  return items;
+}
+function cmdScore(item, q){
+  if (!q) return 1;
+  var hay = (item.label + " " + item.hint + " " + item.group).toLowerCase();
+  if (hay.indexOf(q) >= 0) return 100 - hay.indexOf(q);
+  var qi = 0;                                  // 跳字匹配：「天追」也能命中「追更《天赋》」
+  for (var i = 0; i < hay.length && qi < q.length; i++){ if (hay[i] === q[qi]) qi++; }
+  return qi === q.length ? 10 : 0;
+}
+function cmdRender(){
+  var q = ($("cmdInput").value || "").trim().toLowerCase();
+  var all = S.cmd.items.map(function(it, i){ return { it: it, s: cmdScore(it, q), i: i }; })
+    .filter(function(x){ return x.s > 0; })
+    .sort(function(a, b){ return b.s - a.s || a.i - b.i; })
+    .slice(0, 60);
+  S.cmd.shown = all;
+  if (S.cmd.active >= all.length) S.cmd.active = 0;
+  var box = $("cmdList");
+  if (!all.length){ box.innerHTML = '<div class="cmd-empty">没有匹配的命令</div>'; $("cmdInput").removeAttribute("aria-activedescendant"); return; }
+  var html = "", last = "";
+  all.forEach(function(x, idx){
+    if (x.it.group !== last){ last = x.it.group; html += '<div class="cmd-group">' + esc(last) + "</div>"; }
+    html += '<div class="cmd-item" role="option" id="cmdOpt' + idx + '" data-i="' + idx + '" aria-selected="' + (idx === S.cmd.active ? "true" : "false") + '">' +
+      '<span class="lbl">' + esc(x.it.label) + "</span>" +
+      (x.it.hint ? '<span class="hint">' + esc(x.it.hint) + "</span>" : "") + "</div>";
+  });
+  box.innerHTML = html;
+  cmdSyncActive();
+}
+function cmdSyncActive(){
+  var box = $("cmdList"), input = $("cmdInput");
+  box.querySelectorAll(".cmd-item").forEach(function(el){
+    var on = Number(el.getAttribute("data-i")) === S.cmd.active;
+    el.setAttribute("aria-selected", on ? "true" : "false");
+    if (on){ input.setAttribute("aria-activedescendant", el.id); if (el.scrollIntoView) el.scrollIntoView({ block: "nearest" }); }
+  });
+}
+function cmdMove(d){
+  var n = S.cmd.shown.length;
+  if (!n) return;
+  S.cmd.active = (S.cmd.active + d + n) % n;
+  cmdSyncActive();
+}
+function cmdRun(idx){
+  var x = S.cmd.shown[idx];
+  if (!x) return;
+  closeModal("mCmd");
+  try { x.it.run(); } catch(e){ toast(e.message || "执行失败", "error"); }
+}
+function openCmd(){
+  S.cmd.items = cmdItems();
+  S.cmd.active = 0;
+  $("cmdInput").value = "";
+  openModal("mCmd", "#cmdInput");
+  cmdRender();
+}
+function initCmd(){
+  var input = $("cmdInput");
+  input.addEventListener("input", function(){ S.cmd.active = 0; cmdRender(); });
+  input.addEventListener("keydown", function(e){
+    if (e.key === "ArrowDown"){ e.preventDefault(); cmdMove(1); }
+    else if (e.key === "ArrowUp"){ e.preventDefault(); cmdMove(-1); }
+    else if (e.key === "Home"){ e.preventDefault(); S.cmd.active = 0; cmdSyncActive(); }
+    else if (e.key === "End"){ e.preventDefault(); S.cmd.active = Math.max(0, S.cmd.shown.length - 1); cmdSyncActive(); }
+    else if (e.key === "Enter"){ e.preventDefault(); cmdRun(S.cmd.active); }
+    else if (e.key === "Tab"){ e.preventDefault(); }        // 面板里只有输入框可聚焦
+  });
+  $("cmdList").addEventListener("mousedown", function(e){
+    var el = e.target.closest ? e.target.closest(".cmd-item") : null;
+    if (el){ e.preventDefault(); cmdRun(Number(el.getAttribute("data-i"))); }
+  });
+  document.addEventListener("keydown", function(e){
+    if ((e.metaKey || e.ctrlKey) && (e.key === "k" || e.key === "K")){ e.preventDefault(); openCmd(); }
+  });
+}
+
+/* ---------------- 图表：ECharts（速度曲线 / 任务分布 / 巡检结果 / 已存集数） ---------------- */
+var CHARTS = {};
+function cssVar(name){ return getComputedStyle(document.documentElement).getPropertyValue(name).trim(); }
+function chartPalette(){
+  return { ink: cssVar("--ink") || "#111318", ink2: cssVar("--ink-2") || "#5f6672", ink3: cssVar("--ink-3") || "#68707f",
+           line: cssVar("--line") || "#e6e8ec",
+           surface: cssVar("--surface") || "#ffffff", accent: cssVar("--accent") || "#e2560f",
+           ok: cssVar("--ok") || "#17703d", warn: cssVar("--warn") || "#9a5b06", err: cssVar("--err") || "#c62f33",
+           info: cssVar("--info") || "#3d5a80" };
+}
+function chartInit(id){
+  var el = $(id);
+  if (!el || !window.echarts || el.clientWidth === 0) return null;      // 面板还没显示时不初始化
+  var c = CHARTS[id];
+  if (c && c.getDom() === el) return c;
+  if (c) c.dispose();
+  c = echarts.init(el);
+  CHARTS[id] = c;
+  return c;
+}
+function chartEmpty(id, text){
+  var el = $(id);
+  if (el) el.innerHTML = '<div class="chart-empty">' + esc(text) + "</div>";
+  if (CHARTS[id]){ CHARTS[id].dispose(); delete CHARTS[id]; }
+}
+function chartTooltip(p){ return { backgroundColor: p.surface, borderColor: p.line, textStyle: { color: p.ink, fontSize: 12 } }; }
+function renderSpeedChart(){
+  var p = chartPalette(), hist = S.speedHist || [], now = $("speedNow");
+  if (now) now.textContent = hist.length ? ("当前 " + fmtSpeed(hist[hist.length - 1].v)) : "";
+  if (!hist.length){ chartEmpty("chartSpeed", "开始下载后这里会出现速度曲线"); return; }
+  var c = chartInit("chartSpeed");
+  if (!c) return;
+  var pts = hist.length === 1 ? [hist[0], hist[0]] : hist;      // 单点画不出线，补一个同样的点
+  c.setOption({
+    animation: motionOk(),
+    tooltip: Object.assign({ trigger: "axis" }, chartTooltip(p)),
+    grid: { left: 8, right: 8, top: 16, bottom: 8, containLabel: true },
+    xAxis: { type: "category", boundaryGap: false, data: pts.map(function(x){ return x.t; }),
+             axisLabel: { show: false }, axisTick: { show: false }, axisLine: { lineStyle: { color: p.line } } },
+    yAxis: { type: "value", splitLine: { lineStyle: { color: p.line } },
+             axisLabel: { color: p.ink2, formatter: function(v){ return fmtSize(v) + "/s"; } } },
+    series: [{ type: "line", smooth: true, showSymbol: pts.length <= 12, symbolSize: 6,
+               data: pts.map(function(x){ return x.v; }),
+               lineStyle: { width: 2, color: p.accent }, areaStyle: { color: p.accent, opacity: 0.12 } }]
+  }, true);
+}
+function renderDlStatusChart(){
+  var p = chartPalette(), st = S.dlStats || {};
+  var rows = [["已完成", st.done || 0, p.ok], ["下载中", st.downloading || 0, p.info],
+              ["排队中", st.queued || 0, p.ink2], ["失败", st.failed || 0, p.err], ["已取消", st.canceled || 0, p.ink3]];
+  if (!rows.some(function(r){ return r[1] > 0; })){ chartEmpty("chartDlStatus", "还没有下载任务"); return; }
+  var c = chartInit("chartDlStatus");
+  if (!c) return;
+  c.setOption({
+    animation: motionOk(),
+    tooltip: Object.assign({ trigger: "item" }, chartTooltip(p)),
+    legend: { bottom: 0, itemWidth: 10, itemHeight: 10, textStyle: { color: p.ink2, fontSize: 12 } },
+    series: [{ type: "pie", radius: ["52%", "74%"], center: ["50%", "44%"], label: { show: false }, labelLine: { show: false },
+               data: rows.filter(function(r){ return r[1] > 0; }).map(function(r){ return { name: r[0], value: r[1], itemStyle: { color: r[2] } }; }) }]
+  }, true);
+}
+function renderRunsChart(){
+  var p = chartPalette(), m = S.metrics;
+  if (!m) return;
+  var order = [["ok", "成功", p.ok], ["empty", "无新增", p.ink2], ["partial", "部分成功", p.warn], ["error", "失败", p.err]];
+  var data = order.map(function(o){ return { name: o[1], value: (m.runs || {})[o[0]] || 0, itemStyle: { color: o[2], borderRadius: [4, 4, 0, 0] } }; });
+  if (!data.some(function(d){ return d.value > 0; })){ chartEmpty("chartRuns", "还没有巡检记录"); return; }
+  var c = chartInit("chartRuns");
+  if (!c) return;
+  c.setOption({
+    animation: motionOk(),
+    tooltip: Object.assign({ trigger: "axis", axisPointer: { type: "shadow" } }, chartTooltip(p)),
+    grid: { left: 8, right: 8, top: 16, bottom: 8, containLabel: true },
+    xAxis: { type: "category", data: data.map(function(d){ return d.name; }), axisTick: { show: false },
+             axisLine: { lineStyle: { color: p.line } }, axisLabel: { color: p.ink2 } },
+    yAxis: { type: "value", minInterval: 1, splitLine: { lineStyle: { color: p.line } }, axisLabel: { color: p.ink2 } },
+    series: [{ type: "bar", barMaxWidth: 28, data: data }]
+  }, true);
+}
+function renderSavedChart(){
+  var p = chartPalette(), m = S.metrics;
+  if (!m) return;
+  var rows = (m.watches || []).slice().sort(function(a, b){ return b.saved - a.saved; }).slice(0, 8);
+  if (!rows.some(function(r){ return r.saved > 0; })){ chartEmpty("chartSaved", "还没有转存记录"); return; }
+  var c = chartInit("chartSaved");
+  if (!c) return;
+  c.setOption({
+    animation: motionOk(),
+    tooltip: Object.assign({ trigger: "axis", axisPointer: { type: "shadow" } }, chartTooltip(p)),
+    grid: { left: 8, right: 16, top: 8, bottom: 8, containLabel: true },
+    xAxis: { type: "value", minInterval: 1, splitLine: { lineStyle: { color: p.line } }, axisLabel: { color: p.ink2 } },
+    yAxis: { type: "category", inverse: true, axisTick: { show: false }, axisLine: { lineStyle: { color: p.line } },
+             axisLabel: { color: p.ink2 },
+             data: rows.map(function(r){ return r.title.length > 10 ? r.title.slice(0, 10) + "…" : r.title; }) },
+    series: [{ type: "bar", barMaxWidth: 18,
+               data: rows.map(function(r){ return { value: r.saved, itemStyle: { color: p.accent, borderRadius: [0, 4, 4, 0] } }; }) }]
+  }, true);
+}
+function renderCharts(){
+  if (!window.echarts) return;
+  if (!$("secDownloads").classList.contains("hidden")){ renderSpeedChart(); renderDlStatusChart(); }
+  if (!$("secRuns").classList.contains("hidden")){ renderRunsChart(); renderSavedChart(); }
+}
+async function loadMetrics(){
+  try { S.metrics = await api("/api/metrics"); } catch(e){ return; }
+  renderCharts();
+}
+function pushSpeed(v){
+  var d = new Date(), pad = function(n){ return (n < 10 ? "0" : "") + n; };
+  S.speedHist.push({ t: pad(d.getHours()) + ":" + pad(d.getMinutes()) + ":" + pad(d.getSeconds()), v: v || 0 });
+  if (S.speedHist.length > 60) S.speedHist.shift();
+}
+window.addEventListener("resize", function(){
+  Object.keys(CHARTS).forEach(function(id){ if (CHARTS[id]) CHARTS[id].resize(); });
+});
+
+/* ---------------- 键盘与无障碍：规范借鉴 Radix（焦点陷阱、tablist 方向键、aria 状态） ---------------- */
+function initA11y(){
+  document.addEventListener("keydown", function(e){
+    if (e.key !== "Tab") return;
+    var top = S.modalStack[S.modalStack.length - 1];
+    if (!top) return;
+    var m = $(top);
+    if (!m) return;
+    var f = m.querySelectorAll('button:not([disabled]),[href],input:not([type=hidden]):not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])');
+    if (!f.length) return;
+    var first = f[0], last = f[f.length - 1];
+    if (e.shiftKey && document.activeElement === first){ e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && document.activeElement === last){ e.preventDefault(); first.focus(); }
+  });
+  var tabs = ["tabWatches", "tabDownloads", "tabRuns", "tabSettings"];
+  tabs.forEach(function(id, i){
+    var el = $(id);
+    if (!el) return;
+    el.setAttribute("role", "tab");
+    el.addEventListener("keydown", function(e){
+      if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+      e.preventDefault();
+      var n = (i + (e.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length;
+      var t = $(tabs[n]);
+      if (t){ t.focus(); switchTab(t.id.replace("tab", "").toLowerCase()); }
+    });
+  });
+  var nav = document.querySelector("nav.nav");
+  if (nav) nav.setAttribute("role", "tablist");
+}
+
 /* ---------------- 启动 ---------------- */
 function renderAuthPanel(){
   var gw = S.auth.serverMode === "gateway";
@@ -2303,6 +2717,11 @@ async function startApp(){
 async function boot(){
   hydrateIcons();
   MASCOT.mountAll();
+  try { await window.__DH_VENDOR__; } catch(e){}
+  initTheme();
+  initCmd();
+  initA11y();
+  initPress();
   // 先问鉴权状态：没登录就只显示登录界面，主界面与业务接口都不碰
   if (await checkAuth()) await startApp();
   else showAuthGate();

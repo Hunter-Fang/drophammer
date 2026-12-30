@@ -170,7 +170,9 @@ async def security_guard(request: Request, call_next):
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("Referrer-Policy", "same-origin")
     # 页面与接口都不许缓存：升级/改版后刷新一定拿到最新文件，不会出现「半新半旧」的界面
-    response.headers["Cache-Control"] = "no-store"
+    # （/vendor 是带版本号的第三方库，保留它自己的长缓存）
+    if not path.startswith("/vendor/"):
+        response.headers["Cache-Control"] = "no-store"
     return response
 
 
@@ -180,6 +182,9 @@ SESSION_COOKIE = f"{config.APP_SLUG}_session"
 # 免鉴权路径：首页（登录界面）、健康检查、鉴权自身
 PUBLIC_PATHS = {"/", "/index.html", "/api/health", "/api/auth/status",
                 "/api/auth/login", "/api/auth/setup"}
+_VENDOR_TYPES = {".js": "application/javascript; charset=utf-8",
+                 ".txt": "text/plain; charset=utf-8",
+                 ".md": "text/markdown; charset=utf-8"}
 
 # 高危操作：只有飞牛管理员（X-Trim-Isadmin: true）能做
 _ADMIN_RULES = (
@@ -241,7 +246,8 @@ def _log_404(path: str) -> bool:
 
 
 def _is_public_path(path: str) -> bool:
-    return path in PUBLIC_PATHS or path.startswith("/static/")
+    # /vendor 是本地自带的第三方库（ECharts / anime.js / Motion），登录前也要能加载
+    return path in PUBLIC_PATHS or path.startswith("/vendor/")
 
 
 def _from_gateway(request: Request) -> bool:
@@ -576,6 +582,37 @@ def _validate_watch_payload(data: dict) -> dict:
 @app.get("/index.html")
 def index():
     return FileResponse(config.STATIC_DIR / "index.html")
+
+
+@app.get("/vendor/{name}")
+def vendor_file(name: str):
+    """本地自带的第三方前端库（不打 CDN，断网也能用）。只允许 vendor 目录下的白名单后缀。"""
+    if "/" in name or "\\" in name or name.startswith(".") or Path(name).suffix not in _VENDOR_TYPES:
+        raise HTTPException(404, "没有这个文件")
+    root = (config.STATIC_DIR / "vendor").resolve()
+    target = (root / name).resolve()
+    if root != target.parent or not target.is_file():
+        raise HTTPException(404, "没有这个文件")
+    return FileResponse(target, media_type=_VENDOR_TYPES[target.suffix],
+                        headers={"Cache-Control": "public, max-age=604800"})
+
+
+@app.get("/api/metrics")
+def metrics():
+    """给图表用的聚合数据：每部剧已存集数、巡检结果分布、下载任务分布、磁盘占用。"""
+    saved = db.saved_counts()
+    watches = [
+        {"id": w["id"], "title": w["title"], "saved": saved.get(int(w["id"]), 0),
+         "expected": int(w.get("expected_episodes") or 0)}
+        for w in db.list_watches()
+    ]
+    return {
+        "watches": watches,
+        "runs": db.run_status_counts(200),
+        "downloads": db.download_stats(),
+        "disk": _env_info()["disk"],
+        "version": config.APP_VERSION,
+    }
 
 
 @app.get("/api/health")
