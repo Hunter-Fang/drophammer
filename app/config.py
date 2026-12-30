@@ -10,7 +10,7 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 APP_NAME = "DropHammer"          # 英文名
 APP_TITLE = "大锤追更"            # 中文名
 APP_SLUG = "drophammer"          # 机器标识（fnOS appname / 日志文件名 / Cookie 名）
-APP_VERSION = "1.8.0"
+APP_VERSION = "1.8.1"
 
 
 def env(name: str, default: str = "") -> str:

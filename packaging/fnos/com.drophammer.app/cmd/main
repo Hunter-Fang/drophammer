@@ -38,16 +38,25 @@ is_running() {
 }
 
 health_ok() {
-    # 走网关 socket 探活：GET /api/health（免鉴权），返回 200 就算就绪
+    # 走网关 socket 探活：GET /api/health（免鉴权），按 HTTP 状态码判断是否就绪。
+    # 状态行是「HTTP/1.1 200 OK」——不能拿它是不是以 200 结尾来判断（那永远不成立，
+    # 会让每次启动都白等 30 秒然后报 10330 启动失败，而服务其实已经起来了）。
     "$PY" -c 'import socket, sys
 s = socket.socket(socket.AF_UNIX); s.settimeout(2)
 try:
     s.connect(sys.argv[1])
     s.sendall(b"GET /api/health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
-    head = s.recv(64)
+    buf = b""
+    while b"\r\n" not in buf and len(buf) < 512:
+        chunk = s.recv(256)
+        if not chunk:
+            break
+        buf += chunk
 finally:
     s.close()
-sys.exit(0 if head.split(b"\r\n")[0].endswith(b"200") else 1)' "$SOCK" 2>/dev/null
+parts = buf.split(b"\r\n", 1)[0].split()
+code = parts[1] if len(parts) > 1 else b""
+sys.exit(0 if code == b"200" else 1)' "$SOCK" 2>/dev/null
 }
 
 check_runtime() {
@@ -109,6 +118,7 @@ start_app() {
     while [ $i -lt 60 ]; do
         if ! is_running; then
             fail "服务进程启动后立即退出"
+            stop_app
             return 1
         fi
         if health_ok; then
@@ -119,6 +129,7 @@ start_app() {
         i=$((i + 1))
     done
     fail "等待服务就绪超时（30 秒，socket $SOCK）"
+    stop_app          # 探活失败就把刚起的进程收掉，不留「启动失败但服务还在跑」
     return 1
 }
 
