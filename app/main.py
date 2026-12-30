@@ -163,6 +163,10 @@ async def security_guard(request: Request, call_next):
                        f"{request.method} {path} · 用户 {identity.get('username') or identity.get('uid')}")
             return JSONResponse({"detail": "该操作需要飞牛管理员身份"}, status_code=403)
     response = await call_next(request)
+    if response.status_code == 404 and _log_404(path):
+        db.add_log("system", "warn", "收到无法路由的请求",
+                   f"{request.method} {request.url.path} · root_path={request.scope.get('root_path', '')} "
+                   f"· host={request.headers.get('host', '')} · ua={(request.headers.get('user-agent') or '')[:60]}")
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("Referrer-Policy", "same-origin")
     # 页面与接口都不许缓存：升级/改版后刷新一定拿到最新文件，不会出现「半新半旧」的界面
@@ -174,7 +178,8 @@ async def security_guard(request: Request, call_next):
 
 SESSION_COOKIE = f"{config.APP_SLUG}_session"
 # 免鉴权路径：首页（登录界面）、健康检查、鉴权自身
-PUBLIC_PATHS = {"/", "/api/health", "/api/auth/status", "/api/auth/login", "/api/auth/setup"}
+PUBLIC_PATHS = {"/", "/index.html", "/api/health", "/api/auth/status",
+                "/api/auth/login", "/api/auth/setup"}
 
 # 高危操作：只有飞牛管理员（X-Trim-Isadmin: true）能做
 _ADMIN_RULES = (
@@ -192,15 +197,47 @@ def _needs_admin(method: str, path: str) -> bool:
 
 
 def _strip_gateway_prefix(request: Request) -> None:
-    """网关转发时带着公开前缀（/app/xxx）；剥掉它，路由与前端都按无前缀工作。"""
-    prefix = config.GATEWAY_PREFIX
-    if not prefix:
-        return
+    """网关转发时带着公开前缀（/app/xxx）；剥掉它，路由与前端都按无前缀工作。
+
+    - 剩下的是 /api/… → 剥到 /api/…（未知接口仍然 404，日志里能看到网关转了什么）
+    - 剩下的是页面路径 → 当成单页应用入口（"/"），前端自己路由
+    平台规范化或改写了前缀也不会整页 Not Found。
+    """
     scope = request.scope
     path = scope.get("path") or ""
-    if path == prefix or path.startswith(prefix + "/"):
-        scope["path"] = path[len(prefix):] or "/"
+    segs = [s for s in path.split("/") if s]
+    prefix = config.GATEWAY_PREFIX
+    if prefix and (path == prefix or path.startswith(prefix + "/")):
+        rest_segs = [x for x in (path[len(prefix):] or "/").split("/") if x]
+        if "api" in rest_segs:                      # 平台在前缀后面又塞了路径段
+            rest_segs = rest_segs[rest_segs.index("api"):]
+            scope["path"] = "/" + "/".join(rest_segs)
+        else:
+            scope["path"] = "/"                      # 页面路径 → 单页应用入口
         scope["root_path"] = (scope.get("root_path") or "") + prefix
+        return
+    if segs and segs[0] == "app":
+        for k in range(1, len(segs)):
+            if segs[k] == "api":
+                scope["path"] = "/" + "/".join(segs[k:])
+                scope["root_path"] = (scope.get("root_path") or "") + "/" + "/".join(segs[:k])
+                return
+        scope["path"] = "/"
+        scope["root_path"] = (scope.get("root_path") or "") + "/" + "/".join(segs)
+
+
+_404_seen: dict[str, int] = {}
+
+
+def _log_404(path: str) -> bool:
+    """同一个路径每分钟最多记一条，避免被扫描刷爆日志。"""
+    now = int(_time.time() // 60)
+    if _404_seen.get(path) == now:
+        return False
+    if len(_404_seen) > 200:
+        _404_seen.clear()
+    _404_seen[path] = now
+    return True
 
 
 def _is_public_path(path: str) -> bool:
@@ -536,6 +573,7 @@ def _validate_watch_payload(data: dict) -> dict:
 # ------------------------------------------------------------------ 基础
 
 @app.get("/")
+@app.get("/index.html")
 def index():
     return FileResponse(config.STATIC_DIR / "index.html")
 

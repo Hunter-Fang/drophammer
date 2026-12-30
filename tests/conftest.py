@@ -17,6 +17,7 @@ os.environ.setdefault("DROPHAMMER_DOUBAN_ENRICH", "0")
 import pytest  # noqa: E402
 
 from app import auth  # noqa: E402
+from app import main as _main  # noqa: E402
 from app import db  # noqa: E402
 from app import downloader as _downloader  # noqa: E402
 
@@ -48,8 +49,9 @@ def clean_db():
         )
     # 全局限速器是模块级状态：某个用例改了限速会污染后面的下载用例，必须复位
     _downloader._rate_gate.set_mbps(0)
-    # 登录限速同样是模块级状态
+    # 登录限速、404 日志节流同样是模块级状态
     auth.reset_rate_limit()
+    _main._404_seen.clear()
     # 清库是绕过 db 的写接口做的，设置缓存与连接都要作废
     db.invalidate_caches()
     yield

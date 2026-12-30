@@ -79,3 +79,28 @@ def test_admin_rules_cover_the_dangerous_endpoints():
     for method, path in (("GET", "/api/watches"), ("POST", "/api/watches"),
                          ("POST", "/api/watches/3/run"), ("POST", "/api/downloads/clear")):
         assert not _needs_admin(method, path), (method, path)
+
+
+def test_any_app_prefix_is_stripped(gateway):
+    """网关实际转发的前缀可能和声明的不一样：只要以 /app/ 开头就逐段剥到能路由为止。"""
+    c = TestClient(app)
+    for p in ("/app/drophammer/api/health",
+              "/app/com.drophammer.app/api/health",
+              "/app/com.drophammer.app/v2/api/health"):
+        assert c.get(p).json() == {"ok": True}, p
+    assert c.get("/app/com.drophammer.app/").status_code == 200
+    assert c.get("/app/com.drophammer.app/index.html").status_code == 200
+    assert c.get("/app/com.drophammer.app/api/settings", headers=ADMIN).status_code == 200
+    # 页面路径一律回落到单页应用入口，不会整页 Not Found
+    assert c.get("/app/com.drophammer.app/some/deep/link").status_code == 200
+    # 未知接口仍然是 404
+    assert c.get("/app/com.drophammer.app/api/nope", headers=ADMIN).status_code == 404
+
+
+def test_unknown_paths_are_logged_for_diagnosis(gateway):
+    """404 会写进应用日志：网关/前缀没配对时能直接看出应用收到了什么路径。"""
+    from app import db
+    c = TestClient(app)
+    assert c.get("/app/com.drophammer.app/api/nope", headers=ADMIN).status_code == 404
+    rows = [r for r in db.list_logs(limit=20) if r["title"] == "收到无法路由的请求"]
+    assert rows and "/api/nope" in rows[0]["detail"]
