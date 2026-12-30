@@ -16,6 +16,7 @@ import threading
 from . import config, db, douban
 from .align import align, items_from_paths, resolve
 from .episode import (
+    basename,
     canonical_file_name,
     format_skip_units,
     parse_skip_text,
@@ -430,15 +431,34 @@ class Watcher:
         saved_units = db.saved_units(int(watch["id"]))
         if existing_source == "quark":
             existing = existing_from_paths(existing_paths, plan_kind, default_season, align=align_res)
-            # 我们亲手转存过的记录也是权威：目录里命名解析不出来时靠它认回来
-            for unit in saved_units:
-                existing.units.add(resolve(unit, align_res))
+            # 云端为准：转存记录只在「文件确实还在云端」时认回（原意是目录里命名解析不出单元时
+            # 靠它认回来）。云端把文件删了就不认回，否则这些集永远不会被补转存。
+            cloud_basenames = {basename(p) for p in existing_paths}
+            for unit, row in saved_units.items():
+                u = resolve(unit, align_res)
+                if u in existing.units:
+                    continue
+                orig = basename(str(row.get("file_name") or ""))
+                canon = canonical_file_name(str(watch.get("title") or ""),
+                                            str(watch.get("year") or ""), u, orig or "x.mkv")
+                if orig and (orig in cloud_basenames or canon in cloud_basenames):
+                    existing.units.add(u)
             existing.has_video = existing.has_video or plan_kind == "movie"
         elif existing_source in ("none", "local", "error") and saved_units:
             units = {resolve(u, align_res) for u in saved_units}
             existing = Existing(units=units,
                                 has_video=(plan_kind == "movie" and "MOVIE" in units),
                                 names=set())
+
+        # 四端对账要用的快照：云端实际有什么、我们记录了什么
+        detail["recorded_units"] = sorted(saved_units)
+        if existing_source in ("quark", "empty_dir"):
+            detail["cloud_units"] = sorted(existing.units)
+            detail["cloud_state"] = "ok"
+        else:
+            # 读不到云端（未绑定 / 接口失败 / 只有本地记录）一律标未知，绝不当成「缺失」
+            detail["cloud_units"] = []
+            detail["cloud_state"] = "unknown"
 
         # 用户标记「已看」的集：后续不再转存、也不再下载
         skip_units = set(parse_skip_text(watch.get("skip_units") or "", default_season))

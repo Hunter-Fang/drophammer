@@ -357,3 +357,76 @@ def test_watched_episodes_are_not_transferred(monkeypatch):
     assert units and all(u not in {f"S01E{n:02d}" for n in range(1, 6)} for u in units)
     assert run["detail"]["skip_units"][:2] == ["S01E01", "S01E02"]
     assert any("已看" in n for n in run["detail"]["plan"]["notes"])
+
+
+def test_saved_unit_is_dropped_when_cloud_file_is_gone(patched):
+    """云端把文件删了：转存记录不再无条件认回，这些集重新算缺失（否则永远不会补转存）。"""
+    w = make_watch()
+    db.save_account("fake-cookie-string", "测试号", "u-1")
+    for n in (1, 2, 3):
+        db.upsert_saved_item(w["id"], f"S01E{n:02d}", 1, n, f"S01E{n:02d}.mkv",
+                             "https://pan.quark.cn/s/old", "旧记录", 30, 100)
+    FakeQuark.names = ["S01E01.mkv"]                 # 云端只剩第 1 集
+    run = Watcher().run_watch(w["id"], dry_run=True)
+    d = run["detail"]
+    assert d["existing_source"] == "quark"
+    assert d["cloud_state"] == "ok"
+    assert d["cloud_units"] == ["S01E01"]
+    assert d["recorded_units"] == ["S01E01", "S01E02", "S01E03"]
+    units = [s["unit"] for s in d["plan"]["saves"]]
+    assert "S01E01" not in units                    # 云端还在 → 不转存
+    assert "S01E03" in units                        # 记录有、云端没了 → 重新算缺失（夹具里没有第 2 集）
+    assert d["cloud_units"] == ["S01E01"]           # 记录里的第 2、3 集不再被无条件认回
+    assert d["recorded_units"] == ["S01E01", "S01E02", "S01E03"]
+
+
+def test_saved_unit_is_kept_when_cloud_file_exists_but_name_unparsable(patched):
+    """目录里文件还在、但命名解析不出单元：仍然靠转存记录认回，不重复转存。"""
+    w = make_watch()
+    db.save_account("fake-cookie-string", "测试号", "u-1")
+    db.upsert_saved_item(w["id"], "S01E01", 1, 1, "01.mp4", "https://pan.quark.cn/s/old", "旧记录", 30, 100)
+    FakeQuark.names = ["01.mp4"]
+    run = Watcher().run_watch(w["id"], dry_run=True)
+    d = run["detail"]
+    assert d["cloud_units"] == ["S01E01"]
+    assert "S01E01" not in [s["unit"] for s in d["plan"]["saves"]]
+
+
+def test_second_run_after_rename_does_not_transfer_again(monkeypatch):
+    """转存后统一命名过：下次巡检既不重复转存，也不会把改过名的文件当成缺失。"""
+    src = FakeSource(results=[
+        SourceItem(id="c1", title="新聊斋 (2026) 4K 60FPS 高亮 [更新28集]", snippet="",
+                   created_at="2026-12-27T06:29:19.000Z"),
+    ])
+    monkeypatch.setattr("app.watcher.get_source", lambda: src)
+    monkeypatch.setattr("app.watcher.QuarkClient", FakeQuark)
+    w = make_watch()
+    db.save_account("fake-cookie-string", "测试号", "u-1")
+    FakeQuark.names = []
+    FakeQuark.dir_listing = [f.name for f in fixture_files()]
+    run = Watcher().run_watch(w["id"], dry_run=False)
+    assert run["status"] == "ok", run["message"]
+    saved = db.saved_units(w["id"])
+    assert saved, "第一次应该转存了文件"
+
+    # 第二次：云端目录里已经是改名后的规范名（记录里存的还是原名）
+    FakeQuark.names = [f"新聊斋 (2026) {u}.mkv" for u in saved]
+    FakeQuark.dir_listing = list(FakeQuark.names)
+    run2 = Watcher().run_watch(w["id"], dry_run=True)
+    d2 = run2["detail"]
+    assert d2["existing_source"] == "quark"
+    assert d2["cloud_state"] == "ok"
+    assert d2["plan"]["saves"] == [], "改过名的文件不该被当成缺失重新转存"
+    assert set(d2["cloud_units"]) == set(saved)
+
+
+def test_cloud_state_unknown_when_quark_unavailable(patched):
+    """读不到云端（未绑定）时标未知，不把「读不到」当成「缺失」。"""
+    w = make_watch()
+    for n in (1, 2):
+        db.upsert_saved_item(w["id"], f"S01E{n:02d}", 1, n, f"S01E{n:02d}.mkv",
+                             "https://pan.quark.cn/s/old", "旧记录", 30, 100)
+    run = Watcher().run_watch(w["id"], dry_run=True)
+    d = run["detail"]
+    assert d["cloud_state"] == "unknown"
+    assert d["cloud_units"] == []
