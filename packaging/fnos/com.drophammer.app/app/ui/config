@@ -3,7 +3,7 @@
     "com.drophammer.app.Application": {
       "title": "大锤追更",
       "icon": "images/icon_{0}.png",
-      "type": "iframe",
+      "type": "url",
       "protocol": "",
       "gatewayPrefix": "/app/com-drophammer-app",
       "gatewaySocket": "app.sock",
