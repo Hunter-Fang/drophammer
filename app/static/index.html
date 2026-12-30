@@ -386,6 +386,8 @@ details.fold summary{cursor:pointer;color:var(--ink-2);font-size:var(--fs-12);pa
 .toast.ok::before{background:var(--ok)} .toast.error::before{background:var(--err)}
 /* ---------- 焦点可见（键盘操作） ---------- */
 button:focus-visible,a:focus-visible,.switch:focus-visible,.chip:focus-visible,.crumbs span:focus-visible,.dirlist .item:focus-visible,summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+button:focus-visible,a:focus-visible,.switch:focus-visible,.chip:focus-visible{outline:2px solid color-mix(in srgb, var(--accent) 38%, transparent);outline-offset:2px}
+.modal:focus{outline:none}
 input:focus-visible,select:focus-visible,textarea:focus-visible{outline:none}
 
 /* ---------- 骨架屏 ---------- */
@@ -433,14 +435,16 @@ footer.foot{color:var(--ink-3);font-size:var(--fs-12);text-align:center;margin-t
 .chart-box{height:200px}
 .chart-empty{height:200px;display:flex;align-items:center;justify-content:center;color:var(--ink-3);font-size:var(--fs-12)}
 /* 豆瓣想看面板与片单 */
-.sub-head{display:flex;align-items:center;gap:var(--s-3);flex-wrap:wrap}
+.panel.sub{padding:var(--s-4)}
+.sub-head{display:flex;align-items:center;gap:var(--s-2);flex-wrap:wrap}
 .sub-head b{font-size:var(--fs-14)}
-.sub-stats{display:flex;gap:var(--s-4);flex-wrap:wrap;margin-top:var(--s-2)}
-.sub-stats span{font-size:var(--fs-12);color:var(--ink-2)}
-.sub-stats b{color:var(--ink);font-weight:600}
+.sub-meta{display:flex;align-items:center;gap:var(--s-4);flex-wrap:wrap;margin-top:var(--s-2);font-size:var(--fs-12);color:var(--ink-2)}
+.sub-meta b{color:var(--ink);font-weight:600}
+.sub-opt{display:flex;align-items:center;gap:var(--s-2);margin-top:var(--s-3);padding-top:var(--s-3);border-top:1px solid var(--line-2);font-size:var(--fs-13)}
 .wl-item{display:flex;align-items:center;gap:var(--s-3);padding:var(--s-3) 0;border-bottom:1px solid var(--line-2)}
 .wl-item:last-child{border-bottom:0}
-.wl-cover{width:44px;height:62px;border-radius:var(--r-xs);background:var(--hover);object-fit:cover;flex:none}
+.wl-cover{width:44px;height:62px;border-radius:var(--r-xs);background:var(--hover);flex:none;overflow:hidden}
+.wl-cover img{width:100%;height:100%;object-fit:cover;display:block}
 .wl-main{flex:1;min-width:0}
 .wl-title{font-size:var(--fs-13);font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .wl-meta{font-size:var(--fs-12);color:var(--ink-3);margin-top:var(--s-1)}
@@ -1238,10 +1242,11 @@ function openModal(id, focusSel){
   }
   var t = focusSel ? m.querySelector(focusSel) : null;
   if (!t){
-    var cands = m.querySelectorAll("input:not([type=hidden]):not([disabled]),select:not([disabled]),textarea:not([disabled]),button.primary:not([disabled]),button:not([disabled])");
-    t = cands.length ? cands[0] : null;
+    // 默认把焦点交给弹窗容器：屏幕阅读器能读到标题，又不会在关闭按钮上留一个焦点框
+    t = m.querySelector(".modal") || m;
+    if (!t.hasAttribute("tabindex")) t.setAttribute("tabindex", "-1");
   }
-  if (t && t.focus){ try { t.focus(); } catch(e){} }
+  if (t && t.focus){ try { t.focus({ preventScroll: true }); } catch(e){} }
 }
 function closeModal(id){
   var m = $(id);
@@ -2461,27 +2466,28 @@ function renderSubPanel(){
   if (!box) return;
   var sub = (S.subs || [])[0];
   if (!sub){
-    box.innerHTML = '<div class="panel"><div class="sub-head"><b>豆瓣想看 · 自动追更</b></div>' +
-      '<div class="kv mt-2">在豆瓣点一下「想看」，这里会自动把它变成追更计划。首次绑定只建历史基线，不会把老片单一口气全建。</div>' +
+    box.innerHTML = '<div class="panel sub"><div class="sub-head"><b>豆瓣想看</b>' +
+      '<span class="muted small">在豆瓣点一下「想看」，这里自动把它变成追更</span></div>' +
       '<div class="input-row mt-3"><input id="subRaw" aria-label="豆瓣个人主页链接或 ID" placeholder="粘贴豆瓣个人主页链接 / App 分享文本 / 豆瓣 ID" onkeydown="if(event.key===\'Enter\')bindSubscription()">' +
       '<button class="btn primary" id="subBindBtn" onclick="bindSubscription()">绑定</button></div>' +
-      '<div class="hint" id="subHint">片单需要公开可见；抓取受限时会自动退避。</div></div>';
+      '<div class="hint" id="subHint">绑定前标记的进「历史基线」，不会自动建追更；绑定后新标记的自动加入。片单需公开可见。</div></div>';
     return;
   }
   var c = sub.counts || {};
-  var st = sub.message || "";
-  box.innerHTML = '<div class="panel"><div class="sub-head"><b>豆瓣想看 · 自动追更</b>' +
+  var stats = [["待处理", c.waiting], ["待确认", c.needs_review], ["历史基线", c.baseline],
+               ["已加入", c.added], ["已忽略", c.ignored]]
+    .map(function(x){ return "<span>" + x[0] + " <b>" + (x[1] || 0) + "</b></span>"; }).join("");
+  box.innerHTML = '<div class="panel sub"><div class="sub-head"><b>豆瓣想看</b>' +
     '<span class="pill">' + esc(sub.nickname || sub.user_id) + '</span>' +
     (sub.last_sync ? '<span class="muted small">上次同步 ' + fmtTime(new Date(sub.last_sync * 1000).toISOString()) + '</span>' : '') +
     '<span class="push"></span>' +
     '<button class="btn sm" onclick="openWatchlist()">我的片单</button>' +
     '<button class="btn sm" id="subSyncBtn" onclick="syncSubscription(' + Number(sub.id) + ')">立即同步</button>' +
-    '<button class="btn sm ghost err-text" onclick="unbindSubscription(' + Number(sub.id) + ')">解除绑定</button></div>' +
-    '<div class="sub-stats"><span>待处理 <b>' + (c.waiting || 0) + '</b></span><span>待确认 <b>' + (c.needs_review || 0) + '</b></span>' +
-    '<span>历史基线 <b>' + (c.baseline || 0) + '</b></span><span>已加入 <b>' + (c.added || 0) + '</b></span>' +
-    '<span>已忽略 <b>' + (c.ignored || 0) + '</b></span></div>' +
-    (st ? '<div class="kv mt-2">' + esc(st) + '</div>' : '') +
-    '<div class="tog-row mt-2"><div class="desc"><b>新想看自动加入追更</b><span>关：只同步进片单，由你在「我的片单」里手动挑选</span></div>' +
+    '<button class="btn sm ghost" onclick="unbindSubscription(' + Number(sub.id) + ')">解除绑定</button></div>' +
+    '<div class="sub-meta">' + stats + '<span class="push"></span>' +
+    (sub.message ? '<span class="muted">' + esc(sub.message) + '</span>' : '') + '</div>' +
+    '<div class="sub-opt"><span>新想看自动加入追更</span><span class="muted small">关：只进片单，手动挑选</span>' +
+    '<span class="push"></span>' +
     '<button class="switch' + (sub.auto_add ? " on" : "") + '" role="switch" aria-checked="' + (sub.auto_add ? "true" : "false") + '" aria-label="新想看自动加入追更" onclick="toggleAutoAdd(' + Number(sub.id) + ', this)"></button></div></div>';
 }
 async function bindSubscription(){
@@ -2555,7 +2561,7 @@ async function loadWatchlist(){
           acts += '<span class="pill ok">已建：' + esc(it.watch_title) + "</span>";
         }
         return '<div class="wl-item">' +
-          (it.cover ? '<img class="wl-cover" src="/api/cover?u=' + encodeURIComponent(it.cover) + '" alt="" loading="lazy" onerror="this.remove()">' : '<div class="wl-cover"></div>') +
+          '<div class="wl-cover">' + (it.cover ? '<img src="/api/cover?u=' + encodeURIComponent(it.cover) + '" alt="" loading="lazy" onerror="this.remove()">' : '') + '</div>' +
           '<div class="wl-main"><div class="wl-title">' + esc(it.title || ("豆瓣 " + it.subject_id)) + "</div>" +
           '<div class="wl-meta">' + esc(it.year || "—") + " · 标记于 " + esc(it.marked_date || "—") + " · " + subStatusLabel(it.status) + "</div></div>" +
           '<div class="wl-act">' + acts + "</div></div>";

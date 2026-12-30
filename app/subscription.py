@@ -109,36 +109,61 @@ def sync(sid: int, manual: bool = True) -> dict:
             _syncing.discard(sid)
 
 
+def classify(marked: str, baseline_date: str, guard: bool, import_history: bool) -> str:
+    """一条片单条目该算什么。
+
+    - 用户明确要导入历史 → 全部待处理
+    - 标记日期早于基线日期 → 历史基线（不会自动建追更）
+    - 标记日期在基线日期之后 → 待处理（新想看）
+    - 正好是基线那天、且这次片单有可见性缺口 → 待确认（保守，避免把老片当新片）
+    - 没有标记日期 → 有缺口时待确认，否则按历史基线处理
+    """
+    if import_history:
+        return "waiting"
+    if not marked:
+        return "needs_review" if guard else "baseline"
+    if marked < baseline_date:
+        return "baseline"
+    if guard and marked == baseline_date:
+        return "needs_review"
+    return "waiting"
+
+
 def ingest(sub: dict, items: list[dict], snapshot: dict, nickname: str) -> dict:
-    """把一次抓到的片单落库并分类：基线 / 待处理 / 待确认。"""
+    """把一次抓到的片单落库并分类：历史基线 / 待处理 / 待确认。
+
+    分类只看「标记日期」和基线日期的先后——绑定当天标记的也算新想看。
+    已经存在的行每次同步都会重新分类（之前被误判成基线的会升级成待处理），
+    但用户手动「加入追更 / 忽略」的行不动。
+    """
     sid = int(sub["id"])
-    baseline = not int(sub.get("initialized") or 0) and not int(sub.get("import_history") or 0)
     baseline_date = sub.get("baseline_date") or _today()
-    guard = bool(snapshot.get("visibility_gap")) and not int(sub.get("import_history") or 0)
+    import_history = bool(int(sub.get("import_history") or 0))
+    guard = bool(snapshot.get("visibility_gap")) and not import_history
 
     waiting = review = baseline_n = 0
     for item in items:
-        if baseline:
-            status = "baseline"
-        elif guard:
-            marked = str(item.get("marked_date") or "")
-            if not marked or marked == baseline_date:
-                status = "needs_review"
-            elif marked < baseline_date:
-                status = "baseline"
-            else:
-                status = "waiting"
-        else:
-            status = "waiting"
+        status = classify(str(item.get("marked_date") or ""), baseline_date, guard, import_history)
         row, created = db.upsert_watchlist_item(sid, item, status)
-        if not created:
-            continue                      # 已存在：只补空字段，状态不动
-        if status == "baseline":
-            baseline_n += 1
-        elif status == "needs_review":
-            review += 1
-        else:
-            waiting += 1
+        if created:
+            if status == "baseline":
+                baseline_n += 1
+            elif status == "needs_review":
+                review += 1
+            else:
+                waiting += 1
+
+    # 重新分类已存在的行：绑定当天标记的、以前被锁成基线的，这次升级为待处理
+    for row in db.list_watchlist(sid):
+        if row["status"] in ("added", "ignored"):
+            continue
+        new_status = classify(str(row.get("marked_date") or ""), baseline_date, guard, import_history)
+        if new_status != row["status"]:
+            db.update_watchlist_item(int(row["id"]), status=new_status)
+            if new_status == "waiting":
+                waiting += 1
+            elif new_status == "needs_review":
+                review += 1
 
     auto_added = 0
     if int(sub.get("auto_add") or 0):
@@ -151,7 +176,7 @@ def ingest(sub: dict, items: list[dict], snapshot: dict, nickname: str) -> dict:
 
     parts = [f"同步 {len(items)} 条"]
     if baseline_n:
-        parts.append(f"历史基线 {baseline_n} 条（不会自动建追更）")
+        parts.append(f"历史基线 {baseline_n} 条（绑定前标记，不自动建追更）")
     if waiting:
         parts.append(f"新想看 {waiting} 条")
     if review:

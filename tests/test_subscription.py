@@ -145,3 +145,37 @@ def test_manual_cooldown_and_auto_backoff(fake_douban):
     with pytest.raises(DoubanListError):
         subscription.sync(int(sub["id"]), manual=True)
     assert db.get_subscription(int(sub["id"]))["last_attempt"] == 0   # 手动失败回滚，可立刻重试
+
+
+def test_item_marked_today_is_new_even_on_first_sync(fake_douban):
+    """绑定当天标记的「想看」必须进待处理——用户刚点的就是新的，不该被锁成历史基线。"""
+    today = subscription._today()
+    fake_douban["items"] = [_item(1, "刚点的", today), _item(2, "老片", "2020-01-01")]
+    sub = subscription.create_subscription("ahbei")
+    res = subscription.sync(int(sub["id"]))
+    assert res["baseline"] == 1 and res["waiting"] == 1 and res["auto_added"] == 1
+    by_sid = {r["subject_id"]: r["status"] for r in db.list_watchlist(int(sub["id"]))}
+    assert by_sid["1"] == "added" and by_sid["2"] == "baseline"
+
+
+def test_resync_promotes_baseline_rows_marked_after_baseline(fake_douban):
+    """旧版本把首次同步全判成基线；升级后重新同步时，标记日期不早于基线的行要升级为待处理。"""
+    fake_douban["items"] = [_item(1, "被误判的", "2026-12-30")]
+    sub = subscription.create_subscription("ahbei")
+    subscription.sync(int(sub["id"]))
+    # 手工把它压回基线，模拟旧版本留下的状态
+    row = db.list_watchlist(int(sub["id"]))[0]
+    db.update_watchlist_item(int(row["id"]), status="baseline")
+    _resync(sub["id"])
+    res = subscription.sync(int(sub["id"]))
+    assert res["auto_added"] == 1
+    assert db.get_watchlist_item(int(row["id"]))["status"] == "added"
+    assert len(db.list_watches()) == 1
+
+
+def test_items_without_marked_date_stay_conservative(fake_douban):
+    fake_douban["items"] = [{"subject_id": "1", "title": "没日期", "year": 2026, "cover": "",
+                             "marked_date": "", "douban_status": "wish"}]
+    sub = subscription.create_subscription("ahbei")
+    res = subscription.sync(int(sub["id"]))
+    assert res["baseline"] == 1 and res["waiting"] == 0
