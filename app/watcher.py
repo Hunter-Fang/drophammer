@@ -266,7 +266,7 @@ class Watcher:
 
         if not all_items:
             detail["search"]["filtered_count"] = 0
-            return {"status": "empty", "message": "暂时没找到可用的来源（换个关键词，或者等更新后再试）"}
+            return {"status": "empty", "message": f"来源站正常，但确实没找到《{watch['title']}》的可用资源（换个关键词，或者等更新后再试）"}
 
         # ---------- 2. 过滤 + 粗排
         exclude_words = _split_words(watch["exclude_words"]) or _split_words(settings.get("default_exclude_words", ""))
@@ -360,10 +360,23 @@ class Watcher:
             scanned.append(Candidate(
                 candidate_id=it.id, title=it.title, share_url=url, pwd_id=pwd_id,
                 stoken=stoken, created_at=it.created_at, files=scan.files,
+                health=db.share_health_score(url),      # 失效过的来源自动降权
             ))
 
+        # 来源成败落库：下次选源时失效过的自动降权
+        for c in detail["candidates"]:
+            key = str(c.get("url") or c.get("id") or "")
+            if key:
+                db.record_share_result(key, bool(c.get("ok")))
+
         if not scanned:
-            return {"status": "empty", "message": "找到的来源都已经失效，稍后会自动再找"}
+            reasons = [str(c.get("reason") or "") for c in detail["candidates"] if not c.get("ok")]
+            net = sum(1 for r in reasons if any(k in r.lower() for k in ("timeout", "超时", "连接", "connection", "429")))
+            gone = sum(1 for r in reasons if "404" in r or "失效" in r or "不可用" in r)
+            if net > gone:
+                return {"status": "empty", "message": "来源站暂时连不上（网络或限流），稍后会自动重试"}
+            return {"status": "empty",
+                    "message": f"找到 {len(detail['candidates'])} 个来源，但都已经失效，稍后会自动再找"}
 
         # ---------- 4. 读取目标目录现状
         existing = Existing()
@@ -563,6 +576,18 @@ class Watcher:
                             {"unit": en.unit, "file": en.file.name, "error": str(e)})
                     errors.append(f"转存失败（目录 {parent_fid}，{len(chunk)} 个文件）: {e}")
         detail["execution"] = exec_detail
+        # 回读验证：转存完再读一遍网盘目录，确认文件真的在（竞品靠这个拉开差距）
+        if saved_entries:
+            try:
+                listing = quark.list_dir(to_fid)
+                names = {str(it.get("file_name") or "") for it in listing if not it.get("dir")}
+                gone = [n for n, _ in saved_entries if n not in names]
+                detail["verify"] = {"checked": len(saved_entries),
+                                    "ok": len(saved_entries) - len(gone), "missing": gone[:20]}
+                if gone:
+                    errors.append(f"回读验证：有 {len(gone)} 个文件在网盘里没找到（{gone[0]}）")
+            except Exception as e:  # noqa: BLE001
+                detail["verify"] = {"checked": 0, "skipped": str(e)[:200]}
         # 转存后统一命名：网盘与本地用同一套名字，以后增量比对不再依赖分享怎么命名
         if saved_entries and settings.get("rename_after_save", True):
             rn = rename_saved_files(quark, watch, to_fid, saved_entries)

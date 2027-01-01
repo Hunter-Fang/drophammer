@@ -117,7 +117,7 @@ DEFAULT_SETTINGS: dict = {
     # 默认开：网盘内容随时可能被清理，等用户发现往往已经晚了。每次补齐都会留痕，可按追更或全局关闭。
     "auto_repair": True,
     "default_interval_minutes": 360,
-    "default_auto_save": False,     # 新建追更默认只预览不转存
+    "default_auto_save": True,      # 新追更默认自动存到网盘（默认全自动；不想要的可以逐部关掉）
     "search_pages": 2,              # 每个关键词抓取搜索站几页（每页约 10 条）
     "scan_candidates": 6,           # 单次巡检最多抓取几个分享的目录树
     "year_strict": True,            # 标题出现年份但与条目年份不符时排除

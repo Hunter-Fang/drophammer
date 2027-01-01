@@ -1281,6 +1281,10 @@ class Downloader:
                         continue
                     raise
             final_size = dest.stat().st_size
+            expected = int(row.get("size") or 0)
+            if expected > 0 and abs(final_size - expected) > max(1024, int(expected * 0.005)):
+                # 大小对不上说明下到了残缺文件：宁可标失败，也不要让用户以为「下好了」
+                raise DownloadError(f"大小不符：期望 {expected} 字节，实际 {final_size} 字节")
             db.update_download(dl_id, status="done", downloaded=final_size, speed=0,
                                finished_at=db.now_iso(), error="")
             dur = max(0.1, time.monotonic() - t_started)

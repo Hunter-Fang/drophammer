@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import time
 import os
 import sqlite3
 import threading
@@ -165,6 +166,13 @@ CREATE TABLE IF NOT EXISTS downloads (
     created_at TEXT NOT NULL DEFAULT '',
     started_at TEXT NOT NULL DEFAULT '',
     finished_at TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS share_health (
+    share_key TEXT PRIMARY KEY,
+    ok INTEGER NOT NULL DEFAULT 0,
+    fail INTEGER NOT NULL DEFAULT 0,
+    last_ok REAL NOT NULL DEFAULT 0,
+    last_fail REAL NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS logs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1027,7 +1035,7 @@ def delete_downloads_by_status(statuses: tuple[str, ...]) -> int:
 
 # ---------------------------------------------------------------- logs（应用内日志，供「日志与诊断」）
 
-LOG_CATEGORIES = ("download", "account", "settings", "system")
+LOG_CATEGORIES = ("download", "account", "settings", "system", "feedback")
 LOG_LEVELS = ("success", "info", "warn", "error")
 
 
@@ -1086,3 +1094,34 @@ def clear_logs() -> int:
         cur = conn.execute("DELETE FROM logs")
         return cur.rowcount
 
+
+
+# ------------------------------------------------------------------ 来源健康度（1.9.0）
+
+def record_share_result(share_key: str, ok: bool) -> None:
+    """记一次来源的成败：失效过的来源以后自动降权，选源更准。"""
+    key = (share_key or "").strip()
+    if not key:
+        return
+    now = time.time()
+    with connect() as conn:
+        conn.execute(
+            "INSERT INTO share_health (share_key, ok, fail, last_ok, last_fail) VALUES (?,?,?,?,?) "
+            "ON CONFLICT(share_key) DO UPDATE SET ok = ok + ?, fail = fail + ?, "
+            "last_ok = ?, last_fail = ?",
+            (key, 1 if ok else 0, 0 if ok else 1, now if ok else 0, 0 if ok else now,
+             1 if ok else 0, 0 if ok else 1, now if ok else 0, 0 if ok else now),
+        )
+
+
+def share_health_score(share_key: str) -> float:
+    """-1（总失败）~ +1（总成功）；没记录返回 0。"""
+    key = (share_key or "").strip()
+    if not key:
+        return 0.0
+    with connect() as conn:
+        row = conn.execute("SELECT ok, fail FROM share_health WHERE share_key = ?", (key,)).fetchone()
+    if not row:
+        return 0.0
+    total = int(row["ok"]) + int(row["fail"])
+    return 0.0 if total <= 0 else (int(row["ok"]) - int(row["fail"])) / (total + 1)

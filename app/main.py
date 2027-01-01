@@ -585,6 +585,11 @@ class RepairIn(BaseModel):
     local: bool | None = None
 
 
+class FeedbackIn(BaseModel):
+    text: str
+    diagnostics: bool = True
+
+
 class DirIn(BaseModel):
     path: str
 
@@ -678,6 +683,60 @@ def vendor_file(name: str):
         raise HTTPException(404, "没有这个文件")
     return FileResponse(target, media_type=_VENDOR_TYPES[target.suffix],
                         headers={"Cache-Control": "public, max-age=604800"})
+
+
+def _diagnostics_summary() -> dict:
+    """反馈/诊断用的环境摘要：不含任何 Cookie、令牌或个人信息。"""
+    settings = db.get_settings()
+    runs = db.list_runs(None, limit=5)
+    watches = db.list_watches()
+    out = {
+        "version": config.APP_VERSION,
+        "watches": len(watches),
+        "quark_bound": bool(db.get_account().get("bound")),
+        "download_root_set": bool((settings.get("download_root") or "").strip()),
+        "auto_repair": bool(settings.get("auto_repair", True)),
+        "recent_runs": [{"title": (r.get("detail") or {}).get("watch", {}).get("title", ""),
+                         "status": r.get("status"), "message": r.get("message"),
+                         "at": r.get("started_at")} for r in runs],
+        "diffs": [],
+    }
+    for w in watches[:10]:
+        r = reconcile.for_watch(w, settings)
+        if r["cloud_missing"] or r["local_missing"]:
+            out["diffs"].append({"title": w["title"], "cloud_missing": r["cloud_missing"],
+                                 "local_missing": r["local_missing"]})
+    return out
+
+
+@app.post("/api/feedback")
+def feedback(body: FeedbackIn):
+    """应用内反馈：写进应用日志（诊断包里能看到），并回一份可复制/可下载的文本。"""
+    text = (body.text or "").strip()
+    if not text:
+        raise HTTPException(400, "反馈内容不能为空")
+    diag = _diagnostics_summary() if body.diagnostics else {}
+    db.add_log("feedback", "info", "用户反馈", text[:2000])
+    return {"ok": True, "report": {"text": text, "diagnostics": diag}}
+
+
+@app.get("/api/data/export")
+def data_export():
+    """「我的数据」导出：追更、进度、命名知识、片单、设置，全部可读可带走（不含夸克 Cookie）。"""
+    payload = {
+        "exported_at": _date.today().isoformat(),
+        "app": "大锤追更 DropHammer",
+        "version": config.APP_VERSION,
+        "settings": db.get_settings(),
+        "watches": db.list_watches(),
+        "saved_items": {str(w["id"]): db.list_saved_items(int(w["id"])) for w in db.list_watches()},
+        "aliases": {str(w["id"]): db.list_aliases(int(w["id"])) for w in db.list_watches()},
+        "subscriptions": db.list_subscriptions(),
+        "watchlist": db.list_watchlist(limit=2000),
+    }
+    return Response(json.dumps(payload, ensure_ascii=False, indent=2),
+                    media_type="application/json; charset=utf-8",
+                    headers={"Content-Disposition": 'attachment; filename="drophammer-data.json"'})
 
 
 @app.get("/api/changelog")
@@ -839,6 +898,7 @@ def _decorate_watch(w: dict) -> dict:
     # 「从第几集开始追」= 已看标记的连续前缀 + 1；prefix 之外的零散已看单独计数
     prefix = skip_prefix_len(str(w.get("skip_units") or ""), int(w.get("season") or 1))
     w["start_episode"] = prefix + 1
+    w["watched_until"] = prefix          # 已看到第几集（= 起始集 - 1）
     w["skip_extra"] = max(0, len([u for u in str(w.get("skip_units") or "").split(",") if u.strip()]) - prefix)
     # 「上次检查发现还缺第几集」——主操作旁边的那句承诺，让用户敢点「追更」
     latest = db.latest_run(int(w["id"]))

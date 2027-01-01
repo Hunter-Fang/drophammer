@@ -47,6 +47,7 @@ class Candidate:
     stoken: str = ""
     created_at: str = ""
     files: list[ShareFile] = field(default_factory=list)
+    health: float = 0.0                    # 来源健康度 -1~1（失效过的来源自动降权）
 
 
 @dataclass
@@ -412,7 +413,7 @@ def _rank_key(p: PreparedCandidate, picks: dict[str, Entry], total_missing: int)
     真实的集数完整性仍能翻盘：如 1080p 有 28 集 vs 4K 只有 15 集 → 先整套 1080p。"""
     cover = len(picks)
     mean_q = sum(e.quality for e in picks.values()) / cover if cover else 0.0
-    score = cover * 10 + mean_q * 2 + min(len(p.units), 30) * 0.5
+    score = cover * 10 + mean_q * 2 + min(len(p.units), 30) * 0.5 + getattr(p.candidate, "health", 0.0) * 5
     return (round(score, 2), cover, round(mean_q, 1), p.candidate.created_at or "")
 
 
