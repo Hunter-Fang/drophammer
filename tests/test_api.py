@@ -356,3 +356,24 @@ def test_marking_watched_cancels_queued_downloads_and_blocks_retry(tmp_path):
     assert all(db.get_download(i)["status"] == "canceled" for i in ids)
     res = client.post(f"/api/downloads/{ids[0]}/retry")
     assert res.status_code == 400 and "已看" in res.json()["detail"]
+
+
+def test_start_episode_marks_prefix_as_watched():
+    """「从第 N 集开始追」：1..N-1 集标记为已看，零散已看保留；回填值正确。"""
+    w = client.post("/api/watches", json=WATCH).json()
+    assert w["start_episode"] == 1 and w["skip_extra"] == 0
+
+    r = client.put(f"/api/watches/{w['id']}", json={"start_episode": 5, "skip_units": "S01E10"}).json()
+    assert r["skip_units"] == "S01E01,S01E02,S01E03,S01E04,S01E10"
+    assert r["start_episode"] == 5 and r["skip_extra"] == 1
+
+    # 改小起始集：前缀被替换，不是叠加（存库时按季集排序）
+    r2 = client.put(f"/api/watches/{w['id']}", json={"start_episode": 3, "season": 1}).json()
+    assert r2["skip_units"] == "S01E01,S01E02,S01E10"
+    assert r2["start_episode"] == 3
+
+    # 从第 1 集开始 = 清掉前缀（零散的还在）
+    r3 = client.put(f"/api/watches/{w['id']}", json={"start_episode": 1, "season": 1}).json()
+    assert r3["skip_units"] == "S01E10" and r3["start_episode"] == 1
+
+    assert client.put(f"/api/watches/{w['id']}", json={"start_episode": 0}).status_code == 400

@@ -501,6 +501,42 @@ def _skip_unit(season: int, episode: int) -> str:
     return f"S{int(season):02d}E{int(episode):02d}"
 
 
+def skip_prefix_len(skip_units: str, season: int) -> int:
+    """已看标记里「从第 1 集开始连续标记」的长度（0 = 没有连续前缀）。"""
+    season = int(season or 1)
+    nums: set[int] = set()
+    for u in (skip_units or "").split(","):
+        m = re.fullmatch(r"S(\d{1,4})E(\d{1,4})", u.strip())
+        if m and int(m.group(1)) == season:
+            nums.add(int(m.group(2)))
+    n = 0
+    while n + 1 in nums:
+        n += 1
+    return n
+
+
+def apply_start_episode(skip_units: str, season: int, start: int) -> str:
+    """「从第 N 集开始追」：把本季 1..N-1 集标记为已看。
+
+    原来的前缀标记整段替换（改了起始集就真的生效），零散的已看标记原样保留。
+    """
+    season = int(season or 1)
+    start = max(1, int(start or 1))
+    old_prefix = skip_prefix_len(skip_units, season)      # 旧的前缀整段替换掉
+    keep: list[str] = []
+    for u in (skip_units or "").split(","):
+        u = u.strip()
+        if not u:
+            continue
+        m = re.fullmatch(r"S(\d{1,4})E(\d{1,4})", u)
+        if m and int(m.group(1)) == season and 1 <= int(m.group(2)) <= old_prefix:
+            continue
+        keep.append(u)
+    for n in range(1, start):
+        keep.append(_skip_unit(season, n))
+    return ",".join(keep)
+
+
 def parse_skip_text(text: str, default_season: int = 1) -> list[str]:
     """把「1-10, 15, S02E01-05, 第3集」这类输入解析成单元列表（去重、按季集排序）。
 

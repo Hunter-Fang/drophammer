@@ -761,6 +761,13 @@ footer.foot{color:var(--ink-3);font-size:var(--fs-12);text-align:center;margin-t
         </div>
         <div class="field"><label for="f-maxcand">候选资源上限</label><input id="f-maxcand" type="number" min="1" max="10" value="4"></div>
       </div>
+      <div class="field mt-3">
+        <label for="f-start">从第几集开始追（可选）</label>
+        <div class="input-row">
+          <input id="f-start" type="number" min="1" max="2000" placeholder="留空 = 从第 1 集开始">
+        </div>
+        <div class="hint">填 N 表示第 1 ~ N-1 集不转存也不下载（等价于把它们标记为「已看」）；零散的已看标记不受影响。追更卡片上的「已看」可以随时改。</div>
+      </div>
       <div class="g3 mt-3">
         <div class="field"><label for="f-maxsaves">单次转存上限（0 不限）</label><input id="f-maxsaves" type="number" min="0" max="200" value="30"></div>
         <div class="field"><label for="f-interval">巡检间隔（分钟）</label><input id="f-interval" type="number" min="10" value="360"></div>
@@ -1496,7 +1503,8 @@ function renderWatches(){
           "<span>每 " + (w.interval_minutes || 360) + " 分钟</span>" +
           "<span>" + (w.auto_save ? "自动转存开" : "自动转存关") + "</span>" +
           (w.keywords && w.keywords !== w.title ? '<span>关键词 ' + esc(w.keywords) + "</span>" : "") +
-          (w.skip_units ? '<span class="pill">已看 ' + w.skip_units.split(",").length + " 集</span>" : "") +
+          (w.skip_units ? (((w.start_episode || 1) > 1 ? '<span class="pill">从第 ' + w.start_episode + " 集开始</span>" : "") +
+            (w.skip_extra ? '<span class="pill">已看 ' + w.skip_extra + " 集</span>" : "")) : "") +
         "</div>" + last +
       "</div>" +
       '<div class="wact">' +
@@ -2116,6 +2124,7 @@ function openEditor(id){
   $("f-maxsaves").value = w ? w.max_saves_per_run : (st.default_max_saves || 30);
   $("f-interval").value = w ? w.interval_minutes : (st.default_interval_minutes || 360);
   $("f-season").value = w ? (w.season || 1) : 1;
+  $("f-start").value = (w && (w.start_episode || 1) > 1) ? w.start_episode : "";
   $("f-include").value = w ? (w.include_words || "") : "";
   $("f-exclude").value = w ? (w.exclude_words || "") : "";
   sw("f-autosave", w ? w.auto_save : st.default_auto_save);
@@ -2162,6 +2171,10 @@ async function saveWatch(){
     include_words: $("f-include").value.trim(), exclude_words: $("f-exclude").value.trim(),
     auto_save: isOn("f-autosave"), allow_archive: isOn("f-archive"), enabled: isOn("f-enabled")
   };
+  var startRaw = ($("f-start").value || "").trim();
+  var curWatch = S.editingId ? (S.watches.filter(function(x){ return x.id === S.editingId; })[0] || {}) : {};
+  if (startRaw !== ""){ payload.start_episode = Math.max(1, parseInt(startRaw, 10) || 1); }
+  else if ((curWatch.start_episode || 1) > 1){ payload.start_episode = 1; }
   if (!payload.title){ $("editorErr").textContent = "片名不能为空"; return; }
   if (!payload.keywords) payload.keywords = payload.title;
   if (!payload.target_dir){ $("editorErr").textContent = "请选择或填写夸克目标目录"; return; }

@@ -193,3 +193,29 @@ def test_parse_skip_text(text, expect):
 def test_skip_units_follow_the_watch_season():
     from app.episode import parse_skip_text
     assert parse_skip_text("1-2", 3) == ["S03E01", "S03E02"]
+
+
+# ------------------------------------------------------------------ 「从第几集开始追」
+
+def test_skip_prefix_len_counts_contiguous_prefix():
+    from app.episode import skip_prefix_len
+    assert skip_prefix_len("S01E01,S01E02,S01E03", 1) == 3
+    assert skip_prefix_len("S01E02,S01E03", 1) == 0            # 不是从第 1 集开始
+    assert skip_prefix_len("S01E01,S01E02,S01E05", 1) == 2      # 中间断了只算到断点
+    assert skip_prefix_len("S02E01,S02E02", 1) == 0             # 别的季不算
+    assert skip_prefix_len("S02E01,S02E02", 2) == 2
+    assert skip_prefix_len("", 1) == 0
+
+
+def test_apply_start_episode_replaces_prefix_and_keeps_scattered():
+    from app.episode import apply_start_episode
+    # 从第 5 集开始：1~4 标记为已看，零散的「已看第 10 集」保留
+    out = apply_start_episode("S01E10", 1, 5)
+    assert out == "S01E10,S01E01,S01E02,S01E03,S01E04"
+    # 改起始集会替换掉原来的前缀（不是叠加）
+    out2 = apply_start_episode(out, 1, 3)
+    assert out2 == "S01E10,S01E01,S01E02"
+    # 从第 1 集开始 = 清掉前缀
+    assert apply_start_episode("S01E01,S01E02,S01E10", 1, 1) == "S01E10"
+    # 别的季不受影响
+    assert apply_start_episode("S02E01", 1, 3) == "S02E01,S01E01,S01E02"

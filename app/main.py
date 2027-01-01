@@ -25,7 +25,8 @@ from pydantic import BaseModel
 
 from . import auth, backup, config, db, douban, quark, reconcile, subscription
 from .align import align, items_from_paths, resolve
-from .episode import canonical_file_name, format_skip_units, parse_skip_text
+from .episode import (apply_start_episode, canonical_file_name, format_skip_units, parse_skip_text,
+                      skip_prefix_len)
 from .douban import DoubanError
 from .douban_list import DoubanListError
 from .downloader import (
@@ -505,6 +506,7 @@ class CookieIn(BaseModel):
 
 class WatchIn(BaseModel):
     title: str = ""
+    start_episode: int | None = None      # 「从第几集开始追」：1..N-1 集标记为已看
     douban_id: str = ""
     cover_url: str = ""
     year: str = ""
@@ -529,6 +531,7 @@ class WatchIn(BaseModel):
 
 class WatchPatch(BaseModel):
     title: str | None = None
+    start_episode: int | None = None
     douban_id: str | None = None
     cover_url: str | None = None
     year: str | None = None
@@ -636,10 +639,18 @@ def _validate_watch_payload(data: dict) -> dict:
     for f in ("expected_episodes", "duration_minutes"):
         if data.get(f) is not None:
             data[f] = max(0, min(5000, int(data[f] or 0)))
-    if data.get("skip_units") is not None:
+    if data.get("start_episode") is not None:
+        start = int(data["start_episode"])          # 0 也要拦住，不能被 `or 1` 悄悄改成 1
+        if start < 1 or start > 2000:
+            raise HTTPException(400, "起始集需在 1~2000 之间")
+        season = int(data.get("season") or 1)
+        merged = apply_start_episode(str(data.get("skip_units") or ""), season, start)
+        data["skip_units"] = format_skip_units(parse_skip_text(merged, season))
+    elif data.get("skip_units") is not None:
         # 「1-10, 15」这类输入统一规范成 S01E01,S01E02… 存库
         season = int(data.get("season") or 1)
         data["skip_units"] = format_skip_units(parse_skip_text(str(data["skip_units"] or ""), season))
+    data.pop("start_episode", None)
     return data
 
 
@@ -804,6 +815,10 @@ def douban_lookup(id: str = Query(...)):
 def _decorate_watch(w: dict) -> dict:
     w = dict(w)
     w["reconcile"] = reconcile.for_watch(w, db.get_settings())
+    # 「从第几集开始追」= 已看标记的连续前缀 + 1；prefix 之外的零散已看单独计数
+    prefix = skip_prefix_len(str(w.get("skip_units") or ""), int(w.get("season") or 1))
+    w["start_episode"] = prefix + 1
+    w["skip_extra"] = max(0, len([u for u in str(w.get("skip_units") or "").split(",") if u.strip()]) - prefix)
     saved = db.list_saved_items(w["id"])
     w["saved_count"] = len(saved)
     w["saved_units"] = [s["unit"] for s in saved]
@@ -855,6 +870,12 @@ def watch_update(watch_id: int, body: WatchPatch):
     if not db.get_watch(watch_id):
         raise HTTPException(404, "追更不存在")
     patch = {k: v for k, v in body.model_dump().items() if v is not None}
+    if patch.get("start_episode") is not None:
+        # 「从第几集开始追」要基于现有的已看标记来改，不能当成空串把零散标记冲掉
+        cur = db.get_watch(watch_id) or {}
+        patch.setdefault("season", int(cur.get("season") or 1))
+        if patch.get("skip_units") is None:
+            patch["skip_units"] = str(cur.get("skip_units") or "")
     data = _validate_watch_payload(patch)
     w = db.update_watch(watch_id, data)
     subscription.relink_orphans()          # 改了豆瓣 ID 也要重新对齐片单
