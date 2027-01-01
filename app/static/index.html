@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>大锤追更 · DropHammer</title>
-<meta name="description" content="大锤追更（DropHammer）：飞牛 fnOS 上的夸克网盘自动追更工具，自动找资源、增量转存、下载到本地。">
+<meta name="description" content="大锤追更（DropHammer）：飞牛 fnOS 上的夸克网盘自动追更工具，自动找资源、只把缺的集存到网盘、下载到本地。">
 <meta name="theme-color" content="#f6f7f9">
 <script>
 /* 主题先落定，避免深色环境下白屏闪烁；第三方库（ECharts / anime.js / Motion）本地加载，带网关前缀 */
@@ -478,6 +478,31 @@ footer.foot{color:var(--ink-3);font-size:var(--fs-12);text-align:center;margin-t
 @media (prefers-reduced-motion:reduce){
   *{animation-duration:.001ms !important;animation-iteration-count:1 !important;transition-duration:.001ms !important}
 }
+
+/* ---------- 更新日志 ---------- */
+.ndot{width:7px;height:7px;border-radius:50%;background:var(--accent);margin-left:var(--s-1);flex:none}
+.chg-sum{display:flex;align-items:baseline;gap:var(--s-2);margin-bottom:var(--s-2)}
+.chg-sum b{font-size:var(--fs-14)}
+.chg-fblist{display:flex;flex-direction:column;gap:var(--s-2);margin-bottom:var(--s-4)}
+.chg-fb{border:1px solid var(--line);border-radius:var(--r-sm);padding:var(--s-3);background:var(--surface-2)}
+.chg-fb .q{font-size:var(--fs-13);font-weight:600;line-height:1.5}
+.chg-fb .a{font-size:var(--fs-12);color:var(--ink-2);margin-top:var(--s-1);line-height:1.6}
+.chg-fb .m{font-size:var(--fs-11);color:var(--ink-3);margin-top:var(--s-1)}
+.chg-ver{border-top:1px solid var(--line-2);padding:var(--s-4) 0}
+.chg-ver:first-of-type{border-top:0;padding-top:0}
+.chg-head{display:flex;align-items:center;gap:var(--s-2);flex-wrap:wrap}
+.chg-head b{font-size:var(--fs-15)}
+.chg-title{font-size:var(--fs-13);color:var(--ink-2);margin-top:var(--s-1)}
+.chg-block{display:flex;gap:var(--s-3);margin-top:var(--s-3)}
+.chg-tag{flex:none;font-size:var(--fs-11);font-weight:600;padding:2px var(--s-2);border-radius:var(--r-pill);background:var(--line-2);color:var(--ink-2);height:20px;line-height:16px}
+.chg-tag.added{background:var(--ok-soft);color:var(--ok)}
+.chg-tag.improved{background:var(--info-soft);color:var(--info)}
+.chg-tag.fixed{background:var(--warn-soft);color:var(--warn)}
+.chg-tag.feedback{background:var(--accent-soft);color:var(--accent-ink)}
+.chg-block ul{flex:1;min-width:0;margin:0;padding-left:18px;font-size:var(--fs-12);line-height:1.7}
+.chg-q{display:block;color:var(--ink-2)}
+.chg-how{display:block;color:var(--ink-3)}
+.chg-help{margin-top:var(--s-4)}
 </style>
 </head>
 <body>
@@ -502,10 +527,10 @@ footer.foot{color:var(--ink-3);font-size:var(--fs-12);text-align:center;margin-t
       <button id="tabWatches" class="active" aria-current="page" onclick="switchTab('watches')"><span data-icon="list"></span>追更<span class="count" id="navCountWatches"></span></button>
       <button id="tabDownloads" onclick="switchTab('downloads')"><span data-icon="download"></span>下载<span id="dlBadge" class="dl-badge hidden"></span></button>
       <button id="tabRuns" onclick="switchTab('runs')"><span data-icon="history"></span>运行记录<span class="count" id="navCountRuns"></span></button>
-      <button id="tabSettings" onclick="switchTab('settings')"><span data-icon="sliders"></span>设置</button>
+      <button id="tabSettings" onclick="switchTab('settings')"><span data-icon="sliders"></span>设置<span class="ndot hidden" id="chgDot" aria-hidden="true"></span></button>
     </nav>
     <div class="top-right">
-      <span id="busyChip" class="busy" aria-live="polite"><svg class="mascot" data-mascot="work"></svg><span class="lbl">巡检中</span></span>
+      <span id="busyChip" class="busy" aria-live="polite"><svg class="mascot" data-mascot="work"></svg><span class="lbl">正在检查更新</span></span>
       <a class="icobtn" href="https://wj.qq.com/s2/29220868/qyjg/" target="_blank" rel="noreferrer" aria-label="打开问卷反馈"><span data-icon="chat"></span><span class="lbl">反馈</span></a>
       <button class="icobtn" onclick="openLogs()" aria-label="打开日志与诊断"><span data-icon="terminal"></span><span class="lbl">日志</span></button>
       <button class="icobtn" id="cmdBtn" onclick="openCmd()" aria-label="打开命令面板" aria-keyshortcuts="Meta+K Control+K"><span data-icon="search"></span><span class="lbl">命令</span><kbd class="kbd">⌘K</kbd></button>
@@ -545,40 +570,40 @@ footer.foot{color:var(--ink-3);font-size:var(--fs-12);text-align:center;margin-t
 
   <section id="secRuns" class="hidden">
     <div class="page-head">
-      <h2>运行记录</h2><span class="sub">每次预览与追更的完整过程</span>
+      <h2>处理记录</h2><span class="sub">每次检查与追更的完整过程</span>
       <div class="right"><button class="btn" id="runsRefreshBtn" onclick="loadRuns()">刷新</button></div>
     </div>
     <div class="chart-grid mb-3">
-      <div class="panel chart-card"><div class="chart-head"><b>巡检结果分布</b><span class="muted small">最近 200 次</span></div><div class="chart-box" id="chartRuns"></div></div>
-      <div class="panel chart-card"><div class="chart-head"><b>各剧已存集数</b><span class="muted small">转存记录</span></div><div class="chart-box" id="chartSaved"></div></div>
+      <div class="panel chart-card"><div class="chart-head"><b>检查结果分布</b><span class="muted small">最近 200 次</span></div><div class="chart-box" id="chartRuns"></div></div>
+      <div class="panel chart-card"><div class="chart-head"><b>各剧已存集数</b><span class="muted small">网盘记录</span></div><div class="chart-box" id="chartSaved"></div></div>
     </div>
     <div id="runList" class="panel scroll-x"></div>
   </section>
 
   <section id="secSettings" class="hidden">
-    <div class="page-head"><h2>设置</h2></div>
+    <div class="page-head"><h2>设置</h2><div class="right"><button class="btn" id="chgBtn" onclick="openChangelog()">更新日志<span class="pill ml-2" id="chgVer">v–</span></button></div></div>
     <div class="panel">
       <details class="set-fold" open>
-        <summary>追更<span class="fold-desc">根目录、巡检节奏与筛选规则</span></summary>
+        <summary>追更<span class="fold-desc">根目录、检查节奏与筛选规则</span></summary>
         <div class="set-body">
         <div class="g2">
-          <div class="field"><label for="s-library-root">追更根目录（夸克网盘）</label><input id="s-library-root" class="mono" placeholder="/自动追更"><div class="hint">新追更默认保存到 <span class="mono">根目录/片名 (年份)</span></div></div>
-          <div class="field"><label for="s-interval">默认巡检间隔（分钟）</label><input id="s-interval" type="number" min="10"></div>
+          <div class="field"><label for="s-library-root">网盘里存片的根目录</label><input id="s-library-root" class="mono" placeholder="/自动追更"><div class="hint">新追更默认保存到 <span class="mono">根目录/片名 (年份)</span></div></div>
+          <div class="field"><label for="s-interval">默认每隔多久检查一次更新（分钟）</label><input id="s-interval" type="number" min="10"></div>
         </div>
         <div class="g3 mt-3">
-          <div class="field"><label for="s-search-pages">搜索抓取页数</label><input id="s-search-pages" type="number" min="1" max="5"></div>
-          <div class="field"><label for="s-scan-candidates">单次扫描分享数</label><input id="s-scan-candidates" type="number" min="1" max="12"></div>
-          <div class="field"><label for="s-max-candidates">默认候选数上限</label><input id="s-max-candidates" type="number" min="1" max="10"></div>
+          <div class="field"><label for="s-search-pages">每次搜索翻几页</label><input id="s-search-pages" type="number" min="1" max="5"></div>
+          <div class="field"><label for="s-scan-candidates">每次最多看几个来源</label><input id="s-scan-candidates" type="number" min="1" max="12"></div>
+          <div class="field"><label for="s-max-candidates">默认最多用几个来源</label><input id="s-max-candidates" type="number" min="1" max="10"></div>
         </div>
         <div class="g2 mt-3">
-          <div class="field"><label for="s-max-saves">默认单次转存上限（0 不限）</label><input id="s-max-saves" type="number" min="0" max="200"></div>
+          <div class="field"><label for="s-max-saves">单次最多存几集（0 不限）</label><input id="s-max-saves" type="number" min="0" max="200"></div>
           <div class="field"><label for="s-exclude">默认排除词（逗号分隔）</label><input id="s-exclude" placeholder="预告,花絮,解说"></div>
         </div>
         <div class="mt-3">
           <div class="tog-row"><div class="desc"><b>自动创建目标目录</b><span>夸克里没有这个目录时自动创建</span></div><button class="switch" id="s-auto-create" role="switch" aria-checked="false" aria-label="自动创建目标目录" onclick="toggleSwitch(this)"></button></div>
-          <div class="tog-row"><div class="desc"><b>年份严格匹配</b><span>候选标题年份与条目不符则排除</span></div><button class="switch" id="s-year-strict" role="switch" aria-checked="false" aria-label="年份严格匹配" onclick="toggleSwitch(this)"></button></div>
-          <div class="tog-row"><div class="desc"><b>转存后统一命名</b><span>把网盘里刚转存的文件改成「剧名 (年份) S01E01.mkv」，和本地下载用同一套名字；以后不管分享怎么命名，增量比对都不会重复下</span></div><button class="switch" id="s-rename" role="switch" aria-checked="false" aria-label="转存后统一命名" onclick="toggleSwitch(this)"></button></div>
-          <div class="tog-row"><div class="desc"><b>新追更默认开启自动转存</b><span>关：定时只检查，等你手动点「追更」</span></div><button class="switch" id="s-auto-save" role="switch" aria-checked="false" aria-label="新追更默认开启自动转存" onclick="toggleSwitch(this)"></button></div>
+          <div class="tog-row"><div class="desc"><b>年份严格匹配</b><span>来源标题年份与条目不符则排除</span></div><button class="switch" id="s-year-strict" role="switch" aria-checked="false" aria-label="年份严格匹配" onclick="toggleSwitch(this)"></button></div>
+          <div class="tog-row"><div class="desc"><b>存到网盘后整理文件名</b><span>把刚存进网盘的文件改成「剧名 (年份) S01E01.mkv」，和本地下载用同一套名字，媒体库也能认出来</span></div><button class="switch" id="s-rename" role="switch" aria-checked="false" aria-label="转存后统一命名" onclick="toggleSwitch(this)"></button></div>
+          <div class="tog-row"><div class="desc"><b>新追更默认自动存到网盘</b><span>关：定时只检查有没有更新，等你手动点「追更」</span></div><button class="switch" id="s-auto-save" role="switch" aria-checked="false" aria-label="新追更默认开启自动转存" onclick="toggleSwitch(this)"></button></div>
         </div>
         </div>
       </details>
@@ -624,7 +649,7 @@ footer.foot{color:var(--ink-3);font-size:var(--fs-12);text-align:center;margin-t
           <div class="field"><label for="s-dl-retry-int">重试间隔（秒）</label><input id="s-dl-retry-int" type="number" min="1" max="600"></div>
         </div>
         <div class="mt-4">
-          <div class="tog-row"><div class="desc"><b>转存成功后自动下载到本地</b><span>开：每次追更转存新集后自动加入下载队列；关：只在追更卡片手动点下载</span></div><button class="switch" id="s-dl-auto" role="switch" aria-checked="false" aria-label="转存成功后自动下载到本地" onclick="toggleSwitch(this)"></button></div>
+          <div class="tog-row"><div class="desc"><b>存到网盘后自动下载到本地</b><span>开：新存进网盘的集自动加入下载队列；关：只在追更卡片手动点下载</span></div><button class="switch" id="s-dl-auto" role="switch" aria-checked="false" aria-label="转存成功后自动下载到本地" onclick="toggleSwitch(this)"></button></div>
         </div>
         </div>
       </details>
@@ -683,7 +708,7 @@ footer.foot{color:var(--ink-3);font-size:var(--fs-12);text-align:center;margin-t
     </div>
 
     <div class="notice mt-4">
-      大锤追更（DropHammer）只做「找资源 → 增量转存到你自己的夸克网盘 → 下载到本地」的自动化，不提供资源。搜索站为第三方站点，已内置限速；请不要把服务暴露到公网。
+      大锤追更（DropHammer）只做「找资源 → 只把缺的集存到你自己的夸克网盘 → 下载到本地」的自动化，不提供资源。搜索站为第三方站点，已内置限速；请不要把服务暴露到公网。
       <div class="mt-2">哪里不顺手、想要什么功能？<a href="https://wj.qq.com/s2/29220868/qyjg/" target="_blank" rel="noreferrer">花两分钟填个问卷</a>，我会逐条看。</div>
     </div>
   </section>
@@ -759,25 +784,25 @@ footer.foot{color:var(--ink-3);font-size:var(--fs-12);text-align:center;margin-t
         <div class="field"><label for="f-pref">清晰度偏好</label>
           <select id="f-pref"><option value="auto">自动（画质优先）</option><option value="4k">4K 优先</option><option value="1080p">1080P 优先</option></select>
         </div>
-        <div class="field"><label for="f-maxcand">候选资源上限</label><input id="f-maxcand" type="number" min="1" max="10" value="4"></div>
+        <div class="field"><label for="f-maxcand">最多看几个来源</label><input id="f-maxcand" type="number" min="1" max="10" value="4"></div>
       </div>
       <div class="field mt-3">
         <label for="f-start">从第几集开始追（可选）</label>
         <div class="input-row">
           <input id="f-start" type="number" min="1" max="2000" placeholder="留空 = 从第 1 集开始">
         </div>
-        <div class="hint">填 N 表示第 1 ~ N-1 集不转存也不下载（等价于把它们标记为「已看」）；零散的已看标记不受影响。追更卡片上的「已看」可以随时改。</div>
+        <div class="hint">填 N 表示第 1 ~ N-1 集不存也不下（等价于把它们标记为「已看」）；零散的已看标记不受影响。追更卡片上的「已看」可以随时改。</div>
       </div>
       <div class="g3 mt-3">
-        <div class="field"><label for="f-maxsaves">单次转存上限（0 不限）</label><input id="f-maxsaves" type="number" min="0" max="200" value="30"></div>
-        <div class="field"><label for="f-interval">巡检间隔（分钟）</label><input id="f-interval" type="number" min="10" value="360"></div>
+        <div class="field"><label for="f-maxsaves">单次最多存几集（0 不限）</label><input id="f-maxsaves" type="number" min="0" max="200" value="30"></div>
+        <div class="field"><label for="f-interval">每隔多久检查一次更新（分钟）</label><input id="f-interval" type="number" min="10" value="360"></div>
         <div class="field"><label for="f-include">标题必须包含</label><input id="f-include" placeholder="4K,中字"></div>
       </div>
       <div class="field mt-3"><label for="f-exclude">标题排除词</label><input id="f-exclude" placeholder="预告,花絮,解说"></div>
       <div class="mt-1">
-        <div class="tog-row"><div class="desc"><b>自动转存</b><span>关：定时只发现不保存；开：发现新集自动转存</span></div><button class="switch" id="f-autosave" role="switch" aria-checked="false" aria-label="自动转存" onclick="toggleSwitch(this)"></button></div>
-        <div class="tog-row"><div class="desc"><b>允许压缩包</b><span>把 .zip 等压缩包也算作候选视频</span></div><button class="switch" id="f-archive" role="switch" aria-checked="false" aria-label="允许压缩包" onclick="toggleSwitch(this)"></button></div>
-        <div class="tog-row"><div class="desc"><b>启用</b><span>暂停后不参与定时巡检</span></div><button class="switch on" id="f-enabled" role="switch" aria-checked="true" aria-label="启用" onclick="toggleSwitch(this)"></button></div>
+        <div class="tog-row"><div class="desc"><b>自动存到网盘</b><span>关：定时只检查有没有更新；开：发现新集自动存到网盘</span></div><button class="switch" id="f-autosave" role="switch" aria-checked="false" aria-label="自动转存" onclick="toggleSwitch(this)"></button></div>
+        <div class="tog-row"><div class="desc"><b>允许压缩包</b><span>把 .zip 等压缩包也算作可用的片源</span></div><button class="switch" id="f-archive" role="switch" aria-checked="false" aria-label="允许压缩包" onclick="toggleSwitch(this)"></button></div>
+        <div class="tog-row"><div class="desc"><b>启用</b><span>暂停后不再自动检查更新</span></div><button class="switch on" id="f-enabled" role="switch" aria-checked="true" aria-label="启用" onclick="toggleSwitch(this)"></button></div>
       </div>
     </div>
     <div class="modal-foot">
@@ -809,11 +834,11 @@ footer.foot{color:var(--ink-3);font-size:var(--fs-12);text-align:center;margin-t
     <div class="modal-head"><h3 id="resetTitle">重置追更</h3><button class="x" type="button" aria-label="关闭弹窗" onclick="closeModal('mReset')">×</button></div>
     <div class="modal-body">
       <div class="del-paths" id="resetPaths"></div>
-      <div class="notice warn mb-3">重置会保留这条追更的配置，只清空「已转存 / 已下载」的记录与文件，之后重新比对。</div>
-      <button class="del-opt" onclick="doReset('record')"><span class="n">1</span><span><b>只清空记录</b><small>不动任何文件，下次巡检按 0 集重新比对</small></span></button>
+      <div class="notice warn mb-3">重置会保留这条追更的配置，只清空「已存 / 已下载」的记录与文件，之后重新比对。</div>
+      <button class="del-opt" onclick="doReset('record')"><span class="n">1</span><span><b>只清空记录</b><small>不动任何文件，下次检查会按 0 集重新比对</small></span></button>
       <button class="del-opt" onclick="doReset('quark')"><span class="n">2</span><span><b>记录 + 云盘文件</b><small>顺带删掉夸克网盘里这部剧的目录</small></span></button>
       <button class="del-opt" onclick="doReset('local')"><span class="n">3</span><span><b>记录 + NAS 本地文件</b><small>顺带删掉下载到本地的那一整个剧集目录</small></span></button>
-      <button class="del-opt danger" onclick="doReset('all')"><span class="n">4</span><span><b>记录 + 云盘 + 本地</b><small>彻底清干净，适合转存错了内容之后重来</small></span></button>
+      <button class="del-opt danger" onclick="doReset('all')"><span class="n">4</span><span><b>记录 + 云盘 + 本地</b><small>彻底清干净，适合存错了内容之后重来</small></span></button>
     </div>
     <div class="modal-foot"><button class="btn" onclick="closeModal('mReset')">取消</button></div>
   </div>
@@ -903,7 +928,7 @@ footer.foot{color:var(--ink-3);font-size:var(--fs-12);text-align:center;margin-t
   <div class="modal">
     <div class="modal-head"><h3 id="watchedTitle">标记已看集数</h3><button class="x" type="button" aria-label="关闭弹窗" onclick="closeModal('mWatched')">×</button></div>
     <div class="modal-body">
-      <div class="hint">标记后这些集在后续的转存、下载与追更里都不再处理；取消勾选即可恢复。已经在网盘或本地的那几集不会被动。</div>
+      <div class="hint">标记后这些集在后续的存网盘、下载与追更里都不再处理；取消勾选即可恢复。已经在网盘或本地的那几集不会被动。</div>
       <div class="input-row mt-3">
         <input id="watchedInput" aria-label="快速输入集数" placeholder="快速输入：如 1-10, 15" onkeydown="if(event.key==='Enter')applyWatchedInput()">
         <button class="btn" type="button" onclick="applyWatchedInput()">应用</button>
@@ -946,6 +971,14 @@ footer.foot{color:var(--ink-3);font-size:var(--fs-12);text-align:center;margin-t
     </div>
     <div class="cmd-list" id="cmdList" role="listbox" aria-label="命令"></div>
     <div class="cmd-foot"><span>↑↓ 选择</span><span>↵ 执行</span><span>Esc 关闭</span></div>
+  </div>
+</div>
+
+<div class="mask" id="mChangelog" role="dialog" aria-modal="true" aria-labelledby="chgTitle">
+  <div class="modal wide">
+    <div class="modal-head"><h3 id="chgTitle">更新日志</h3><button class="x" type="button" aria-label="关闭弹窗" onclick="closeModal('mChangelog')">×</button></div>
+    <div class="modal-body" id="chgBody"></div>
+    <div class="modal-foot"><span class="muted small">你的反馈会变成这里的下一条</span><button class="btn" type="button" onclick="closeModal('mChangelog')">关闭</button></div>
   </div>
 </div>
 
@@ -1222,6 +1255,67 @@ function toast(msg, type){
   setTimeout(function(){ el.style.opacity = "0"; el.style.transition = "opacity .3s"; }, 4200);
   setTimeout(function(){ el.remove(); }, 4600);
 }
+/* ---------------- 更新日志：每个版本加了什么、采纳了哪些反馈 ---------------- */
+var CHANGELOG = { versions: [], current: "", loaded: false };
+var LOCAL_TIP_TEXT = "网盘里的内容可能因平台规则被清理，改文件名也不一定保得住。\n\n所以建议开启「存到网盘后自动下载到本地」：新存进网盘的集会自动下载到 NAS，分片与断点续传都由程序处理，重要内容留在你自己的硬盘上。\n\n我们只帮你管理你有权保存的内容，不内置、不提供任何影视资源。";
+function seenVersion(){ try { return localStorage.getItem("dh_seen_version") || ""; } catch(e){ return ""; } }
+function markChangelogDot(){
+  var seen = seenVersion();
+  var unseen = !!(CHANGELOG.current && seen && seen !== CHANGELOG.current);
+  if ($("chgDot")) $("chgDot").classList.toggle("hidden", !unseen);
+}
+async function loadChangelog(){
+  if (CHANGELOG.loaded) return CHANGELOG;
+  try { var d = await api("/api/changelog"); CHANGELOG.versions = d.versions || []; CHANGELOG.current = d.current || ""; }
+  catch(e){ CHANGELOG.versions = []; }
+  CHANGELOG.loaded = true;
+  if ($("chgVer")) $("chgVer").textContent = CHANGELOG.current ? ("v" + CHANGELOG.current) : "";
+  markChangelogDot();
+  return CHANGELOG;
+}
+function renderChangelog(){
+  var h = [], fbs = [];
+  CHANGELOG.versions.forEach(function(v){ (v.feedback || []).forEach(function(f){ fbs.push({ v: v.version, q: f.quote, how: f.how, from: f.from }); }); });
+  if (fbs.length){
+    h.push('<div class="chg-sum"><b>你的反馈，我们这样改了</b><span class="muted small">共 ' + fbs.length + ' 条</span></div>');
+    h.push('<div class="chg-fblist">' + fbs.slice(0, 6).map(function(f){
+      return '<div class="chg-fb"><div class="q">「' + esc(f.q) + '」</div><div class="a">' + esc(f.how) + '</div><div class="m">' + esc(f.from || "用户反馈") + ' · v' + esc(f.v) + '</div></div>';
+    }).join("") + "</div>");
+  }
+  CHANGELOG.versions.forEach(function(v, i){
+    h.push('<div class="chg-ver"><div class="chg-head"><b>v' + esc(v.version) + '</b><span class="muted small">' + esc(v.date || "") + '</span>' + (i === 0 ? '<span class="pill ok">当前版本</span>' : "") + "</div>");
+    if (v.title) h.push('<div class="chg-title">' + esc(v.title) + "</div>");
+    [["added", "新增"], ["improved", "优化"], ["fixed", "修复"]].forEach(function(p){
+      var items = v[p[0]] || [];
+      if (!items.length) return;
+      h.push('<div class="chg-block"><span class="chg-tag ' + p[0] + '">' + p[1] + '</span><ul>' + items.map(function(x){ return "<li>" + esc(x) + "</li>"; }).join("") + "</ul></div>");
+    });
+    if ((v.feedback || []).length){
+      h.push('<div class="chg-block"><span class="chg-tag feedback">采纳反馈</span><ul>' + v.feedback.map(function(f){
+        return '<li><span class="chg-q">「' + esc(f.quote) + '」</span><span class="chg-how">' + esc(f.how) + "</span></li>";
+      }).join("") + "</ul></div>");
+    }
+    h.push("</div>");
+  });
+  h.push('<details class="fold chg-help"><summary>为什么建议把内容下载到本地</summary><div class="small muted mt-1 preline">' + esc(LOCAL_TIP_TEXT) + "</div></details>");
+  $("chgBody").innerHTML = h.join("");
+}
+async function openChangelog(){
+  await loadChangelog();
+  renderChangelog();
+  openModal("mChangelog");
+  try { localStorage.setItem("dh_seen_version", CHANGELOG.current); } catch(e){}
+  markChangelogDot();
+}
+/* 绑定夸克成功后的一次性提示：建议开启自动下载到本地（只弹一次） */
+async function maybeLocalTip(){
+  try { if (localStorage.getItem("dh_local_tip")) return; } catch(e){ return; }
+  try { localStorage.setItem("dh_local_tip", "1"); } catch(e){}
+  var ok = await confirmDialog({ title: "已绑定夸克网盘", text: LOCAL_TIP_TEXT, okText: "开启自动下载" });
+  if (!ok) return;
+  try { await api("/api/settings", { method: "PUT", body: { download_auto: true } }); toast("已开启：存到网盘后自动下载到本地", "ok"); await loadSettings(); }
+  catch(e){ toast(e.message, "error"); }
+}
 function fmtTime(iso){
   if (!iso) return "";
   var d = new Date(iso); if (isNaN(d.getTime())) return iso;
@@ -1483,7 +1577,7 @@ function renderWatches(){
         '<span class="tm">' + fmtTime(w.last_run_at || w.last_run_time) + '</span>' +
         '<button type="button" class="btn sm ghost" onclick="showRun(' + Number(w.last_run_id) + ')">详情</button>' + more + '</div>';
     } else {
-      last = '<div class="wstatus"><span class="muted small">还没有运行过，先点「预览」</span>' + more + '</div>';
+      last = '<div class="wstatus"><span class="muted small">还没有检查过，点「追更」开始</span>' + more + '</div>';
     }
     return '<div class="witem ' + (w.enabled ? "" : "off") + '">' +
       '<div class="wcover" data-id="' + Number(w.id) + '">' + kindIcon(w.kind) +
@@ -1500,15 +1594,15 @@ function renderWatches(){
           '<span class="mono dir">' + esc(w.target_dir || "（未设置目录）") + "</span>" +
           "<span>网盘 <b>" + (w.saved_count || 0) + "</b> 集</span>" +
           "<span>本地 <b>" + localN + "</b> 集</span>" + badges +
-          "<span>每 " + (w.interval_minutes || 360) + " 分钟</span>" +
-          "<span>" + (w.auto_save ? "自动转存开" : "自动转存关") + "</span>" +
+          "<span>每 " + (w.interval_minutes || 360) + " 分钟检查一次</span>" +
+          "<span>" + (w.auto_save ? "自动存网盘 开" : "自动存网盘 关") + "</span>" +
           (w.keywords && w.keywords !== w.title ? '<span>关键词 ' + esc(w.keywords) + "</span>" : "") +
           (w.skip_units ? (((w.start_episode || 1) > 1 ? '<span class="pill">从第 ' + w.start_episode + " 集开始</span>" : "") +
             (w.skip_extra ? '<span class="pill">已看 ' + w.skip_extra + " 集</span>" : "")) : "") +
         "</div>" + last +
       "</div>" +
       '<div class="wact">' +
-        '<div class="row"><button type="button" class="btn" aria-label="预览 ' + esc(w.title) + '" ' + (running ? "disabled" : "") + ' onclick="startRun(' + Number(w.id) + ', true)">' + (running ? "巡检中" : "预览") + "</button>" +
+        '<div class="row"><button type="button" class="btn" aria-label="预览 ' + esc(w.title) + '" ' + (running ? "disabled" : "") + ' onclick="startRun(' + Number(w.id) + ', true)">' + (running ? "正在检查更新" : "预览") + "</button>" +
         '<button type="button" class="btn primary" aria-label="追更 ' + esc(w.title) + '" ' + (running ? "disabled" : "") + ' onclick="startRun(' + Number(w.id) + ', false)">追更</button></div>' +
         '<div class="row"><button type="button" class="btn" aria-label="下载 ' + esc(w.title) + '" onclick="downloadWatch(' + Number(w.id) + ')">下载</button>' +
         '<button type="button" class="btn" aria-label="编辑 ' + esc(w.title) + '" onclick="openEditor(' + Number(w.id) + ')">编辑</button>' +
@@ -1531,7 +1625,7 @@ async function refreshReconcile(){
     if (s.cloud_missing) parts.push("云端缺 " + s.cloud_missing + " 集");
     if (s.local_missing) parts.push("本地缺 " + s.local_missing + " 集");
     if (s.orphans) parts.push("片单「追更已删除」" + s.orphans + " 条");
-    toast(parts.length ? ("对账完成：" + parts.join(" · ")) : "对账完成：四端一致", parts.length ? "" : "ok");
+    toast(parts.length ? ("检查完成：" + parts.join(" · ")) : "检查完成：网盘、本地、片单都一致", parts.length ? "" : "ok");
     await loadWatches();
     await loadSubscriptions();
   } catch(e){ if (!(e && e.silent)) toast(e.message, "error"); }
@@ -1558,14 +1652,14 @@ async function normalizeNames(id){
   var w = S.watches.filter(function(x){ return x.id === id; })[0];
   if (!w) return;
   var ok = await confirmDialog({
-    title: "把「" + w.title + "」网盘目录里的文件改成规范名？",
-    text: "只改文件名，不动内容；目标名已存在的会跳过，接口失败也不影响文件。",
-    okText: "开始改名"
+    title: "把「" + w.title + "」网盘里的文件名整理一下？",
+    text: "改成「剧名 (年份) S01E01.mkv」这种媒体库能识别的名字。只改文件名，不动内容；目标名已存在的会跳过，接口失败也不影响文件。",
+    okText: "开始整理"
   });
   if (!ok) return;
   try {
     var r = await api("/api/watches/" + id + "/normalize-names", { method: "POST" });
-    toast("改名 " + r.renamed + " 个，跳过 " + r.skipped + " 个" + (r.failed ? "，失败 " + r.failed + " 个" : ""), r.failed ? "error" : "ok");
+    toast("整理了 " + r.renamed + " 个文件名，跳过 " + r.skipped + " 个" + (r.failed ? "，失败 " + r.failed + " 个" : ""), r.failed ? "error" : "ok");
     await refreshAll();
   } catch(e){ if (!(e && e.silent)) toast(e.message, "error"); }
 }
@@ -1628,7 +1722,7 @@ async function doReset(scope){
   var labels = { record: "只清空记录", quark: "清空记录并删除云盘文件", local: "清空记录并删除 NAS 本地文件", all: "清空记录并删除云盘 + 本地文件" };
   var ok = await confirmDialog({
     title: "确认" + labels[scope] + "？",
-    text: scope === "record" ? "记录清空后下次巡检会按 0 集重新比对，文件不动。" : "此操作不可恢复，文件删除后无法从大锤追更里找回。",
+    text: scope === "record" ? "记录清空后下次检查会按 0 集重新比对，文件不动。" : "此操作不可恢复，文件删除后无法从大锤追更里找回。",
     okText: "确认重置", danger: scope !== "record"
   });
   if (!ok) return;
@@ -1648,7 +1742,7 @@ async function startRun(id, dry){
   try {
     var r = await api("/api/watches/" + id + "/run", { method: "POST", body: { dry_run: !!dry } });
     S.myRunId = r.run_id;
-    toast("已开始" + (dry ? "预览" : "追更"), "ok");
+    toast("已开始" + (dry ? "先看看" : "追更"), "ok");
     await refreshStatus();
     loadWatches();
     pollRun(r.run_id, true);
@@ -1672,7 +1766,7 @@ async function pollRun(runId, mine){
     var fin = await api("/api/runs/" + runId);
     if (mine){
       if (fin.status === "error") toast(fin.message || "巡检失败", "error");
-      else toast((fin.dry_run ? "预览完成：" : "追更完成：") + (fin.message || ""), fin.status === "ok" ? "ok" : "");
+      else toast((fin.dry_run ? "检查完成：" : "追更完成：") + (fin.message || ""), fin.status === "ok" ? "ok" : "");
       if (S.myRunId === runId){ S.myRunId = null; showRun(runId); }
     }
   } catch(e){}
@@ -1865,7 +1959,7 @@ async function loadRuns(){
       '<p>在追更列表点「预览」或「追更」，这里会留下完整的过程记录</p></div>'; MASCOT.mountAll(box); return; }
     var rows = S.runs.map(function(r){
       return "<tr><td class='mono'>#" + Number(r.id) + "</td><td><b>" + esc(r.watch_title || ("追更#" + r.watch_id)) + "</b></td>" +
-        "<td class='nowrap'>" + (r.dry_run ? "预览" : "转存") + " · " + (r.trigger === "schedule" ? "定时" : "手动") + "</td>" +
+        "<td class='nowrap'>" + (r.dry_run ? "先看" : "存网盘") + " · " + (r.trigger === "schedule" ? "定时" : "手动") + "</td>" +
         "<td>" + statusPill(r.status) + "</td><td>" + esc(r.message || "") + "</td>" +
         "<td class='nowrap muted'>" + fmtTime(r.started_at) + "</td>" +
         "<td class='right nowrap'><button type='button' class='btn sm ghost' onclick='showRun(" + Number(r.id) + ")'>详情</button></td></tr>";
@@ -1877,7 +1971,7 @@ async function loadRuns(){
         '<button type="button" class="btn sm ghost" onclick="showRun(' + Number(r.id) + ')">详情</button></div>' +
         '<div class="msg">' + esc(r.message || "—") + '</div>' +
         '<div class="foot"><span class="mono">#' + Number(r.id) + '</span>' +
-        '<span>' + (r.dry_run ? "预览" : "转存") + " · " + (r.trigger === "schedule" ? "定时" : "手动") + '</span>' +
+        '<span>' + (r.dry_run ? "先看" : "存网盘") + " · " + (r.trigger === "schedule" ? "定时" : "手动") + '</span>' +
         '<span class="push"></span><span>' + fmtTime(r.started_at) + '</span></div></div>';
     }).join("");
     box.innerHTML = '<table class="tbl tbl-wide"><thead><tr><th>#</th><th>追更</th><th>方式</th><th>状态</th><th>结果</th><th>开始</th><th class="right"></th></tr></thead><tbody>' + rows + "</tbody></table>" +
@@ -1908,12 +2002,12 @@ function sourceLabel(s){
 function renderRun(r){
   var d = r.detail || {}, p = d.plan || null, h = [];
   h.push('<div class="statline">' + statusPill(r.status) +
-    '<span class="pill">' + (r.dry_run ? "预览（不转存）" : "实际转存") + '</span><span class="pill">' + (r.trigger === "schedule" ? "定时触发" : "手动触发") +
+    '<span class="pill">' + (r.dry_run ? "先看看（不存）" : "实际存网盘") + '</span><span class="pill">' + (r.trigger === "schedule" ? "定时触发" : "手动触发") +
     '</span><span class="pill">' + fmtTime(r.started_at) + (r.finished_at ? " → " + fmtTime(r.finished_at) : "") + "</span></div>");
   h.push('<div class="notice lead mt-2"><b>' + esc(r.watch_title || "") + "</b>　" + esc(r.message || "") + "</div>");
   (d.errors || []).forEach(function(e){ h.push('<div class="notice err mt-2">' + esc(e) + "</div>"); });
   if (d.search){
-    h.push('<div class="sec-t">搜索</div><div class="kv">关键词 ' + esc((d.search.keywords || []).join(" / ")) +
+    h.push('<div class="sec-t">找来源</div><div class="kv">关键词 ' + esc((d.search.keywords || []).join(" / ")) +
       " · 抓取 " + (d.search.raw_count || 0) + " 条 · 过滤后 " + (d.search.filtered_count || 0) + " 条" +
       (d.search.off_topic_count ? " · 排除同名/无关剧 " + d.search.off_topic_count + " 条" : "") + "</div>");
     if ((d.search.off_topic_samples || []).length){
@@ -1922,9 +2016,9 @@ function renderRun(r){
     }
   }
   if (p){
-    h.push('<div class="sec-t">比对结果</div>');
+    h.push('<div class="sec-t">对比结果</div>');
     h.push('<div class="statline"><span class="pill ok">已存 ' + (p.existing_units || []).length + '</span><span class="pill info">资源共 ' + (p.available_units || []).length + '</span><span class="pill warn">缺 ' + (p.missing_units || []).length + '</span><span class="pill">本次补 ' + (p.saves || []).length + "</span></div>");
-    h.push('<div class="kv">已存判定：' + esc(sourceLabel(d.existing_source)) + "</div>");
+    h.push('<div class="kv">已存依据：' + esc(sourceLabel(d.existing_source)) + "</div>");
     if ((p.existing_pretty || []).length) h.push('<details class="fold"><summary>已有的 ' + p.existing_pretty.length + ' 个</summary><div class="small muted mt-1">' + esc(p.existing_pretty.join("、")) + "</div></details>");
     if ((p.missing_units || []).length) h.push('<details class="fold" open><summary>缺失的 ' + p.missing_pretty.length + ' 个</summary><div class="small muted mt-1">' + esc(p.missing_pretty.join("、")) + "</div></details>");
     (p.notes || []).forEach(function(n){ h.push('<div class="notice warn mt-2">' + esc(n) + "</div>"); });
@@ -1932,20 +2026,20 @@ function renderRun(r){
       var rows = p.saves.map(function(s){
         return "<tr><td class='nowrap'><b>" + esc(s.unit_pretty) + "</b></td><td>" + esc(s.file_name) + "<div class='muted small mono'>" + esc(s.path) + "</div></td><td class='nowrap'>" + esc(s.quality_text || "—") + "</td><td class='nowrap'><a href='" + esc(s.share_url) + "' target='_blank' rel='noreferrer'>分享</a></td></tr>";
       }).join("");
-      h.push('<div class="sec-t">将转存的文件（' + p.saves.length + "）</div><div style='overflow:auto'><table class='tbl'><thead><tr><th>集</th><th>文件</th><th>清晰度</th><th>来源</th></tr></thead><tbody>" + rows + "</tbody></table></div>");
+      h.push('<div class="sec-t">要存到网盘的文件（' + p.saves.length + "）</div><div style='overflow:auto'><table class='tbl'><thead><tr><th>集</th><th>文件</th><th>清晰度</th><th>来源</th></tr></thead><tbody>" + rows + "</tbody></table></div>");
     }
     if ((p.candidates || []).length){
       var crows = p.candidates.map(function(c){
         return "<tr><td>" + (c.share_url ? "<a href='" + esc(c.share_url) + "' target='_blank' rel='noreferrer'>" + esc((c.title || "").slice(0, 48)) + "</a>" : esc(c.title)) + "</td><td class='nowrap'>" + (c.units_covered || 0) + " / " + (c.units_total || 0) + "</td><td class='nowrap'>" + esc(c.quality_text || "—") + "</td><td>" + esc(c.skip_reason || "采用") + "</td></tr>";
       }).join("");
-      h.push('<div class="sec-t">候选资源（按补缺能力排序）</div><div class="scroll-x"><table class="tbl"><thead><tr><th>分享</th><th>补缺 / 总集</th><th>清晰度</th><th>说明</th></tr></thead><tbody>' + crows + "</tbody></table></div>");
+      h.push('<div class="sec-t">找到的来源（按能补多少集排序）</div><div class="scroll-x"><table class="tbl"><thead><tr><th>分享</th><th>补缺 / 总集</th><th>清晰度</th><th>说明</th></tr></thead><tbody>' + crows + "</tbody></table></div>");
     }
   }
   if (d.cloud_state){
     var recUnits = d.recorded_units || [], cloudUnits = d.cloud_units || [];
     var cloudMiss = d.cloud_state === "ok"
       ? recUnits.filter(function(u){ return cloudUnits.indexOf(u) < 0; }) : [];
-    h.push('<div class="sec-t">四端对账</div><div class="kv">云端 ' +
+    h.push('<div class="sec-t">一致性检查</div><div class="kv">云端 ' +
       (d.cloud_state === "ok" ? cloudUnits.length + " 集" : "未知（当时读不到夸克目录）") +
       " · 记录 " + recUnits.length + " 集" +
       (cloudMiss.length ? ' · <span class="pill warn">云端缺 ' + cloudMiss.length + " 集</span>" : "") + "</div>");
@@ -1955,7 +2049,7 @@ function renderRun(r){
   }
   if (d.align){
     var al = d.align;
-    h.push('<div class="sec-t">命名对齐</div><div class="kv">制式 ' + (al.mode === "date" ? "日期" : "集号") +
+    h.push('<div class="sec-t">命名归一</div><div class="kv">制式 ' + (al.mode === "date" ? "日期" : "集号") +
       (al.step_days ? " · 播出节奏 " + al.step_days + " 天/集" : "") +
       ((al.anchors || []).length ? " · 锚点 " + al.anchors.length + " 个" : "") + "</div>");
     if ((al.learned || []).length){
@@ -1968,18 +2062,18 @@ function renderRun(r){
     (al.notes || []).forEach(function(n){ h.push('<div class="kv">' + esc(n) + "</div>"); });
   }
   if (d.rename){
-    h.push('<div class="kv">统一命名：改名 ' + (d.rename.renamed || 0) + " 个 · 跳过 " + (d.rename.skipped || 0) +
+    h.push('<div class="kv">整理文件名：改了 ' + (d.rename.renamed || 0) + " 个 · 跳过 " + (d.rename.skipped || 0) +
       " 个 · 失败 " + (d.rename.failed || 0) + " 个</div>");
   }
   if (d.download){
     var dl = d.download;
-    h.push('<div class="sec-t">本地下载</div>');
+    h.push('<div class="sec-t">下载到本地</div>');
     if (dl.error) h.push('<div class="notice err">' + esc(dl.error) + "</div>");
     else h.push('<div class="kv">加入队列 ' + (dl.enqueued || 0) + " 个 · 本地已有跳过 " + (dl.skipped || 0) + " 个 · <span class='mono'>" + esc(dl.local_dir || "-") + "</span></div>");
   }
   if (d.execution){
     var ex = d.execution;
-    h.push('<div class="sec-t">转存执行</div><div class="kv">成功 ' + (ex.saved || []).length + " 个，失败 " + (ex.failed || []).length + " 个，共 " + (ex.groups || 0) + " 组</div>");
+    h.push('<div class="sec-t">存到网盘</div><div class="kv">成功 ' + (ex.saved || []).length + " 个，失败 " + (ex.failed || []).length + " 个，共 " + (ex.groups || 0) + " 组</div>");
     (ex.failed || []).slice(0, 20).forEach(function(f){ h.push('<div class="notice err mt-2">' + esc(f.unit) + " · " + esc(f.file) + "：" + esc(f.error) + "</div>"); });
     if ((ex.saved || []).length) h.push('<details class="fold"><summary>已保存清单</summary><div class="small muted mt-1">' + esc(ex.saved.map(function(x){ return x.unit; }).join("、")) + "</div></details>");
   }
@@ -1987,7 +2081,7 @@ function renderRun(r){
     var logs = d.candidates.map(function(c){
       return "<tr><td class='mono'>" + (c.ok ? "成功" : "失败") + "</td><td>" + esc((c.title || "").slice(0, 50)) + "<div class='muted small mono'>" + esc(c.url || "") + "</div></td><td class='nowrap'>" + (c.progress || "—") + "</td><td class='nowrap'>" + (c.files || 0) + "</td><td>" + esc(c.reason || "") + "</td></tr>";
     }).join("");
-    h.push('<details class="fold"><summary>扫描日志（' + d.candidates.length + " 个候选）</summary><div style=\"overflow:auto;margin-top:6px\"><table class='tbl'><thead><tr><th></th><th>标题 / 链接</th><th>进度</th><th>文件数</th><th>说明</th></tr></thead><tbody>" + logs + "</tbody></table></div></details>");
+    h.push('<details class="fold"><summary>抓取记录（' + d.candidates.length + " 个来源）</summary><div style=\"overflow:auto;margin-top:6px\"><table class='tbl'><thead><tr><th></th><th>标题 / 链接</th><th>进度</th><th>文件数</th><th>说明</th></tr></thead><tbody>" + logs + "</tbody></table></div></details>");
   }
   $("runBody").innerHTML = h.join("");
 }
@@ -2069,7 +2163,7 @@ async function pollQr(){
   if (S.qr !== cur) return;
   if (r.state === "ok"){
     stopQr(); $("qrState").textContent = "绑定成功";
-    toast("夸克网盘绑定成功", "ok"); closeModal("mBind"); refreshAll();
+    toast("夸克网盘绑定成功", "ok"); closeModal("mBind"); refreshAll(); maybeLocalTip();
   } else if (r.state === "expired") qrDead("二维码已过期，请重新获取");
   else if (r.state === "canceled") qrDead("已在手机上取消登录");
   else if (r.state === "failed") qrDead("登录失败：" + (r.message || "请重新获取二维码"));
@@ -2080,7 +2174,7 @@ async function bindCookie(){
   try {
     var r = await api("/api/quark/cookie", { method: "POST", body: { cookie: $("cookieInput").value } });
     toast("绑定成功：" + ((r.account && r.account.nickname) || "已绑定"), "ok");
-    $("cookieInput").value = ""; closeModal("mBind"); refreshAll();
+    $("cookieInput").value = ""; closeModal("mBind"); refreshAll(); maybeLocalTip();
   } catch(e){ toast(e.message, "error"); }
   finally { btn.classList.remove("loading"); }
 }
@@ -2630,7 +2724,7 @@ function openWatched(id){
     if (ep > maxSel) maxSel = ep;
   });
   WATCHED.max = Math.max(40, Number(w.expected_episodes || 0), maxSel);
-  $("watchedTitle").textContent = "标记已看集数 · 《" + w.title + "》";
+  $("watchedTitle").textContent = "哪些看过了 · 《" + w.title + "》";
   $("watchedInput").value = "";
   renderWatched();
   openModal("mWatched");
@@ -3173,6 +3267,10 @@ async function startApp(){
   await refreshAll();
   loadSubscriptions();
   MASCOT.mountAll();
+  loadChangelog().then(function(){
+    var seen = seenVersion();
+    if (seen && CHANGELOG.current && seen !== CHANGELOG.current) setTimeout(openChangelog, 1500);
+  });
   if (!S.statusTimer) S.statusTimer = setInterval(refreshStatus, 3500);
   if (S.status && S.status.active_run_id){ S.myRunId = S.status.active_run_id; pollRun(S.status.active_run_id, true); }
   try {

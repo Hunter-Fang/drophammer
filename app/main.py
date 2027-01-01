@@ -675,6 +675,22 @@ def vendor_file(name: str):
                         headers={"Cache-Control": "public, max-age=604800"})
 
 
+@app.get("/api/changelog")
+def changelog():
+    """更新日志：每个版本加了什么、优化了什么、采纳了哪些用户反馈。
+
+    内容来自 app/changelog.json（结构化），前端渲染成「更新日志」弹窗；
+    应用中心用的 manifest.changelog 仍是纯文本，两边同版本号（测试里有不变量校验）。
+    """
+    path = config.STATIC_DIR.parent / "changelog.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        return {"current": config.APP_VERSION, "versions": []}
+    versions = [v for v in (data.get("versions") or []) if isinstance(v, dict) and v.get("version")]
+    return {"current": config.APP_VERSION, "versions": versions}
+
+
 @app.get("/api/metrics")
 def metrics():
     """给图表用的聚合数据：每部剧已存集数、巡检结果分布、下载任务分布、磁盘占用。"""

@@ -4,7 +4,7 @@ import time
 import pytest
 from fastapi.testclient import TestClient
 
-from app import db
+from app import config, db
 from app.main import app, watcher
 from tests.conftest import TEST_PASSWORD
 
@@ -377,3 +377,22 @@ def test_start_episode_marks_prefix_as_watched():
     assert r3["skip_units"] == "S01E10" and r3["start_episode"] == 1
 
     assert client.put(f"/api/watches/{w['id']}", json={"start_episode": 0}).status_code == 400
+
+
+def test_changelog_is_structured_and_matches_current_version():
+    """更新日志：结构化返回，且最新一条必须等于当前版本号（发版前必须补日志）。"""
+    r = client.get("/api/changelog")
+    assert r.status_code == 200
+    d = r.json()
+    assert d["current"] == config.APP_VERSION
+    assert d["versions"], "更新日志不能为空"
+    latest = d["versions"][0]
+    assert latest["version"] == config.APP_VERSION, "最新一条更新日志必须对应当前版本"
+    for key in ("date", "title"):
+        assert latest.get(key), f"最新一条缺 {key}"
+    # 允许的块：没有内容的块不出现
+    for key in ("added", "improved", "fixed", "feedback"):
+        if key in latest:
+            assert isinstance(latest[key], list) and latest[key]
+    for fb in latest.get("feedback", []):
+        assert fb.get("quote") and fb.get("how"), "反馈必须带原话与处理方式"
