@@ -190,7 +190,8 @@ textarea{resize:vertical;min-height:78px;font-family:ui-monospace,Consolas,monos
 
 /* ---------- 追更列表 ---------- */
 .wlist{display:flex;flex-direction:column}
-.witem{display:flex;gap:var(--s-4);padding:var(--s-4);border-bottom:1px solid var(--line-2);align-items:center}
+.witem{position:relative;display:flex;gap:var(--s-4);padding:var(--s-4);border-bottom:1px solid var(--line-2);align-items:center}
+.witem.menu-open{z-index:6}
 .witem:last-child{border-bottom:0}
 .witem.off .wtitle{color:var(--ink-2)}
 /* 左栏三行（标题 / 指标 / 状态）用同一个间距，不再各写 margin-top */
@@ -206,9 +207,11 @@ textarea{resize:vertical;min-height:78px;font-family:ui-monospace,Consolas,monos
 .wstatus .tm{color:var(--ink-3);font-variant-numeric:tabular-nums}
 /* 低频操作（暂停 / 重置 / 删除）并进状态行：卡片从三行按钮降到两行，高度与左栏对齐 */
 .wmore{display:flex;align-items:center;gap:var(--s-1);flex:none;margin-left:var(--s-3);padding-left:var(--s-3);border-left:1px solid var(--line-2)}
-.wact{display:flex;flex-direction:column;gap:var(--s-2);flex:none;width:168px}
+.wact{display:flex;flex-direction:column;gap:var(--s-2);flex:none;width:176px}
 .wact .row{display:flex;gap:var(--s-2)}
 .wact .row .btn{flex:1 1 0;min-width:0;padding-left:0;padding-right:0}
+.wact .row .wmenu-wrap{flex:1 1 0;min-width:0;display:flex}
+.wact .row .wmenu-wrap > button{width:100%;padding-left:0;padding-right:0}
 @media (max-width:640px){
   .witem{display:grid;grid-template-columns:auto minmax(0,1fr);gap:var(--s-3);padding:var(--s-3);align-items:start}
   .wact{grid-column:1 / -1;width:100%}
@@ -503,6 +506,28 @@ footer.foot{color:var(--ink-3);font-size:var(--fs-12);text-align:center;margin-t
 .chg-q{display:block;color:var(--ink-2)}
 .chg-how{display:block;color:var(--ink-3)}
 .chg-help{margin-top:var(--s-4)}
+
+/* ---------- 卡片：主操作 + 更多；差异与提示另起一行 ---------- */
+.wmenu-wrap{position:relative}
+.wmenu{position:absolute;right:0;top:calc(100% + 4px);z-index:30;min-width:190px;max-width:calc(100vw - 32px);max-height:60vh;overflow:auto;background:var(--surface);border:1px solid var(--line);border-radius:var(--r-sm);box-shadow:var(--shadow-pop);padding:var(--s-1)}
+.wmenu button{display:flex;width:100%;text-align:left;border:0;background:transparent;padding:var(--s-2) var(--s-3);border-radius:var(--r-xs);font-size:var(--fs-13);color:var(--ink)}
+.wmenu button:hover{background:var(--hover)}
+.wmenu button.danger{color:var(--err)}
+.wmenu .sep{height:1px;background:var(--line-2);margin:var(--s-1) 0}
+.wact .btn.primary{width:100%}
+.wrecog,.wcompliance{font-size:var(--fs-12);color:var(--ink-2);margin-top:var(--s-2);display:flex;align-items:center;gap:var(--s-2);flex-wrap:wrap}
+.wcompliance{padding-left:var(--s-3);border-left:3px solid var(--warn)}
+/* ---------- 首页「今天」摘要 ---------- */
+.today{padding:var(--s-2) var(--s-4)}
+.trow{display:flex;align-items:center;gap:var(--s-3);padding:var(--s-2) 0;border-top:1px solid var(--line-2);flex-wrap:wrap}
+.trow:first-child{border-top:0}
+.trow .tl{flex:none;font-size:var(--fs-11);font-weight:600;padding:2px var(--s-2);border-radius:var(--r-pill);background:var(--line-2);color:var(--ink-2)}
+.trow .tl.decide{background:var(--warn-soft);color:var(--warn)}
+.trow .tl.ok{background:var(--ok-soft);color:var(--ok)}
+.trow .tt{flex:1;min-width:0;font-size:var(--fs-13)}
+.trow .btn{margin-left:auto}
+.tfoot{display:flex;gap:var(--s-2);padding-top:var(--s-2);border-top:1px solid var(--line-2);flex-wrap:wrap}
+.chip.auto{background:var(--line-2);border-color:var(--line-2);color:var(--ink-3)}
 </style>
 </head>
 <body>
@@ -544,9 +569,10 @@ footer.foot{color:var(--ink-3);font-size:var(--fs-12);text-align:center;margin-t
   <section id="secWatches">
     <div class="page-head">
       <h2>追更</h2><span class="sub" id="watchSub"></span>
-      <div class="right"><button class="btn" id="reconcileBtn" onclick="refreshReconcile()">立即对账</button><button class="btn primary" id="addWatchBtn" onclick="openEditor(null)">添加追更</button></div>
+      <div class="right"><button class="btn primary" id="addWatchBtn" onclick="openEditor(null)">添加追更</button></div>
     </div>
     <div id="restoreNotice"></div>
+    <div id="todayBox" class="mb-3"></div>
     <div id="subPanel" class="mb-3"></div>
     <div id="watchList"></div>
   </section>
@@ -926,11 +952,16 @@ footer.foot{color:var(--ink-3);font-size:var(--fs-12);text-align:center;margin-t
 <!-- 通用确认弹窗：危险操作二次确认 -->
 <div class="mask" id="mWatched" role="dialog" aria-modal="true" aria-labelledby="watchedTitle">
   <div class="modal">
-    <div class="modal-head"><h3 id="watchedTitle">标记已看集数</h3><button class="x" type="button" aria-label="关闭弹窗" onclick="closeModal('mWatched')">×</button></div>
+    <div class="modal-head"><h3 id="watchedTitle">从第几集开始追 / 哪些看过了</h3><button class="x" type="button" aria-label="关闭弹窗" onclick="closeModal('mWatched')">×</button></div>
     <div class="modal-body">
-      <div class="hint">标记后这些集在后续的存网盘、下载与追更里都不再处理；取消勾选即可恢复。已经在网盘或本地的那几集不会被动。</div>
-      <div class="input-row mt-3">
-        <input id="watchedInput" aria-label="快速输入集数" placeholder="快速输入：如 1-10, 15" onkeydown="if(event.key==='Enter')applyWatchedInput()">
+      <div class="field">
+        <label for="watchedStart">从第几集开始追</label>
+        <input id="watchedStart" type="number" min="1" max="2000" placeholder="留空 = 从第 1 集开始" oninput="renderWatched()">
+        <div class="hint">填 N = 第 1 ~ N-1 集不存也不下（等价于把它们标成已看）。</div>
+      </div>
+      <div class="sec-t mt-4">另外跳过的集数（可选）</div>
+      <div class="input-row">
+        <input id="watchedInput" aria-label="快速输入集数" placeholder="快速输入：如 25-30, 40" onkeydown="if(event.key==='Enter')applyWatchedInput()">
         <button class="btn" type="button" onclick="applyWatchedInput()">应用</button>
       </div>
       <div class="watched-grid mt-3" id="watchedGrid"></div>
@@ -939,6 +970,7 @@ footer.foot{color:var(--ink-3);font-size:var(--fs-12);text-align:center;margin-t
         <button class="btn sm ghost" type="button" onclick="extendWatched()">更多 +20</button>
         <button class="btn sm ghost" type="button" onclick="clearWatched()">清空</button>
       </div>
+      <div class="hint mt-3">被跳过的集在后续的存网盘、下载与追更里都不再处理；取消勾选即可恢复。已经在网盘或本地的那几集不会被动。</div>
     </div>
     <div class="modal-foot">
       <button class="btn" type="button" onclick="closeModal('mWatched')">取消</button>
@@ -1473,6 +1505,7 @@ async function refreshAll(){
   MASCOT.mountAll();
   await refreshStatus();
   await Promise.all([loadWatches(), loadSettings()]);
+  loadSummary();
   if (!$("secRuns").classList.contains("hidden")) loadRuns();
   if (!$("secDownloads").classList.contains("hidden")) loadDownloads(false);
 }
@@ -1537,14 +1570,17 @@ async function loadWatches(){
     $("watchList").innerHTML = errorBlock(e.message || "加载失败", "loadWatches()");
   }
 }
+function rangeText(list){
+  if (!list || !list.length) return "";
+  return list.length === 1 ? list[0] : (list[0] + " ~ " + list[list.length - 1]);
+}
 function renderWatches(){
   var box = $("watchList");
   var list = S.watches;
   var on = list.filter(function(w){ return w.enabled; }).length;
-  $("watchSub").textContent = list.length ? (list.length + " 个，" + on + " 个启用") : "";
+  $("watchSub").textContent = list.length ? (list.length + " 部，" + on + " 部启用") : "";
   if ($("navCountWatches")) $("navCountWatches").textContent = list.length ? String(list.length) : "";
   if ($("addWatchBtn")) $("addWatchBtn").classList.toggle("hidden", !list.length);
-  if ($("reconcileBtn")) $("reconcileBtn").classList.toggle("hidden", !list.length);
   if (!list.length){
     box.innerHTML = '<div class="panel empty">' + mascotHtml("sleep") +
       '<h3>还没有追更</h3><p>输入豆瓣影音 ID，自动找资源并只补缺失集数</p>' +
@@ -1559,41 +1595,64 @@ function renderWatches(){
     var rc = w.reconcile || {};
     var cloudMissing = (rc.cloud_missing || []).length;
     var localMissing = (rc.local_missing || []).length;
-    // 本地数字以「磁盘上实际存在的文件」为准；读不到本地（没配下载目录）才退回记录
     var localN = rc.local_state === "ok" ? (rc.local_units || []).length : (ds.done || 0);
-    var badges = "";
-    if (rc.cloud_state === "ok" && cloudMissing){
-      badges += '<span class="pill warn">云端缺 ' + cloudMissing + " 集</span>";
-    } else if (rc.cloud_state !== "ok" && (rc.recorded_units || []).length){
-      badges += '<span class="pill">云端未知</span>';
+    var startEp = Number(w.start_episode || 1);
+    var extra = Number(w.skip_extra || 0);
+    var pills = "";
+    if (startEp > 1) pills += '<span class="pill">从第 ' + startEp + " 集开始</span>";
+    if (extra) pills += '<span class="pill">另跳过 ' + extra + " 集</span>";
+    if (rc.cloud_state !== "ok" && (rc.recorded_units || []).length) pills += '<span class="pill">网盘未知</span>';
+    if (cloudMissing) pills += '<span class="pill warn">网盘缺 ' + cloudMissing + " 集</span>";
+    if (localMissing) pills += '<span class="pill warn">本地缺 ' + localMissing + " 集</span>";
+    // 状态行：优先给「上次检查还缺第几集」的承诺，让用户敢点「追更」
+    var msg = w.last_message || "", promise = "";
+    if (!cloudMissing && (w.last_missing || []).length && w.last_checked_at){
+      promise = "上次检查：还缺 " + w.last_missing.length + " 集（" + rangeText(w.last_missing_pretty || []) + "）";
     }
-    if (rc.local_state === "ok" && localMissing){
-      badges += '<span class="pill warn">本地缺 ' + localMissing + " 集</span>";
-    }
-    var fixRow = "";
+    var status = w.last_run_id
+      ? '<div class="wstatus">' + (w.last_status ? statusPill(w.last_status) : "") +
+        '<span class="msg">' + esc(promise || msg) + '</span>' +
+        '<span class="tm">' + fmtTime(w.last_run_at || w.last_run_time) + '</span>' +
+        '<button type="button" class="btn sm ghost" onclick="showRun(' + Number(w.last_run_id) + ')">看详情</button></div>'
+      : '<div class="wstatus"><span class="muted small">还没有检查过，点「追更」开始</span></div>';
+    // 差异：一键补齐（网盘缺 + 本地缺合并成一个按钮）
+    var fix = "";
     if (cloudMissing || localMissing){
-      fixRow = '<div class="row">' +
-        (cloudMissing ? '<button type="button" class="btn sm" aria-label="补转存 ' + esc(w.title) + '" onclick="repairWatch(' + Number(w.id) + ', {cloud:true})">补转存</button>' : "") +
-        (localMissing ? '<button type="button" class="btn sm" aria-label="重下缺失 ' + esc(w.title) + '" onclick="repairWatch(' + Number(w.id) + ', {local:true})">重下缺失</button>' : "") +
+      fix = '<div class="wrecog"><span>' +
+        (cloudMissing ? ("网盘少了 " + cloudMissing + " 集") : "") +
+        (cloudMissing && localMissing ? "，" : "") +
+        (localMissing ? ("本地少了 " + localMissing + " 集") : "") +
+        '</span><button type="button" class="btn sm primary" onclick="repairWatch(' + Number(w.id) + ')">一键补齐</button></div>';
+    }
+    // 存量识别：认不出集号的文件要说出来，并给出路
+    var recog = "";
+    if (rc.unrecognized > 0){
+      recog = '<div class="wrecog"><span>网盘里有 ' + rc.unrecognized + ' 个文件认不出集号，可能会被当成缺的</span>' +
+        '<button type="button" class="btn sm ghost" onclick="normalizeNames(' + Number(w.id) + ')">整理文件名</button></div>';
+    }
+    // 合规提示：只在网盘缺集时出现，只说我们能提供的保障
+    var comp = "";
+    if (cloudMissing){
+      comp = '<div class="wcompliance"><span>网盘里的内容可能被平台清理，重要内容建议下载到本地保存</span>' +
+        (S.settings && S.settings.download_auto ? "" : '<button type="button" class="btn sm ghost" onclick="enableAutoDownload()">开启自动下载</button>') +
         "</div>";
     }
-    var more = '<span class="wmore">' +
-      '<button type="button" class="btn sm ghost" aria-label="' + (w.enabled ? "暂停 " : "启用 ") + esc(w.title) + '" onclick="toggleEnabled(' + Number(w.id) + ')">' + (w.enabled ? "暂停" : "启用") + '</button>' +
-      '<button type="button" class="btn sm ghost" aria-label="重置 ' + esc(w.title) + '" onclick="openResetModal(' + Number(w.id) + ')">重置</button>' +
-      '<button type="button" class="btn sm ghost err-text" aria-label="删除 ' + esc(w.title) + '" onclick="openDeleteModal(' + Number(w.id) + ')">删除</button></span>';
-    var last;
-    if (w.last_run_id){
-      last = '<div class="wstatus">' + (w.last_status ? statusPill(w.last_status) : "") +
-        '<span class="msg">' + esc(w.last_message || "") + '</span>' +
-        '<span class="tm">' + fmtTime(w.last_run_at || w.last_run_time) + '</span>' +
-        '<button type="button" class="btn sm ghost" onclick="showRun(' + Number(w.last_run_id) + ')">详情</button>' + more + '</div>';
-    } else {
-      last = '<div class="wstatus"><span class="muted small">还没有检查过，点「追更」开始</span>' + more + '</div>';
-    }
+    var menu = '<div class="wmenu hidden" id="menu-' + Number(w.id) + '">' +
+      '<button type="button" onclick="closeMenus();startRun(' + Number(w.id) + ', true)">先看看会做什么</button>' +
+      '<button type="button" onclick="closeMenus();downloadWatch(' + Number(w.id) + ')">下载到本地</button>' +
+      '<button type="button" onclick="closeMenus();normalizeNames(' + Number(w.id) + ')">整理文件名</button>' +
+      '<button type="button" onclick="closeMenus();openWatched(' + Number(w.id) + ')">从第几集开始 / 哪些看过了</button>' +
+      '<button type="button" onclick="closeMenus();toggleAutoRepair(' + Number(w.id) + ', ' + (w.auto_repair ? "false" : "true") + ')">' +
+        (w.auto_repair ? "这部不要自动补齐" : "这部自动补齐") + "</button>" +
+      '<div class="sep"></div>' +
+      '<button type="button" onclick="closeMenus();toggleEnabled(' + Number(w.id) + ')">' + (w.enabled ? "暂停" : "恢复") + "</button>" +
+      '<button type="button" onclick="closeMenus();openResetModal(' + Number(w.id) + ')">重置</button>' +
+      '<button type="button" class="danger" onclick="closeMenus();openDeleteModal(' + Number(w.id) + ')">删除</button>' +
+      "</div>";
     return '<div class="witem ' + (w.enabled ? "" : "off") + '">' +
       '<div class="wcover" data-id="' + Number(w.id) + '">' + kindIcon(w.kind) +
         (w.cover_url ? '<img src="' + S.base + '/api/cover?u=' + encodeURIComponent(w.cover_url) + '" alt="" loading="lazy" onerror="this.remove()">' : "") +
-      '</div>' +
+      "</div>" +
       '<div class="wmain">' +
         '<div class="wtitle">' + esc(w.title) +
           (w.year ? '<span class="yr">' + esc(w.year) + "</span>" : "") +
@@ -1604,28 +1663,110 @@ function renderWatches(){
         '<div class="wmeta">' +
           '<span class="mono dir">' + esc(w.target_dir || "（未设置目录）") + "</span>" +
           "<span>网盘 <b>" + (w.saved_count || 0) + "</b> 集</span>" +
-          "<span>本地 <b>" + localN + "</b> 集</span>" + badges +
+          "<span>本地 <b>" + localN + "</b> 集</span>" + pills +
           "<span>每 " + (w.interval_minutes || 360) + " 分钟检查一次</span>" +
-          "<span>" + (w.auto_save ? "自动存网盘 开" : "自动存网盘 关") + "</span>" +
-          (w.keywords && w.keywords !== w.title ? '<span>关键词 ' + esc(w.keywords) + "</span>" : "") +
-          (w.skip_units ? (((w.start_episode || 1) > 1 ? '<span class="pill">从第 ' + w.start_episode + " 集开始</span>" : "") +
-            (w.skip_extra ? '<span class="pill">已看 ' + w.skip_extra + " 集</span>" : "")) : "") +
-        "</div>" + last +
+        "</div>" + status + fix + recog + comp +
       "</div>" +
       '<div class="wact">' +
-        '<div class="row"><button type="button" class="btn" aria-label="预览 ' + esc(w.title) + '" ' + (running ? "disabled" : "") + ' onclick="startRun(' + Number(w.id) + ', true)">' + (running ? "正在检查更新" : "预览") + "</button>" +
-        '<button type="button" class="btn primary" aria-label="追更 ' + esc(w.title) + '" ' + (running ? "disabled" : "") + ' onclick="startRun(' + Number(w.id) + ', false)">追更</button></div>' +
-        '<div class="row"><button type="button" class="btn" aria-label="下载 ' + esc(w.title) + '" onclick="downloadWatch(' + Number(w.id) + ')">下载</button>' +
-        '<button type="button" class="btn" aria-label="编辑 ' + esc(w.title) + '" onclick="openEditor(' + Number(w.id) + ')">编辑</button>' +
-        '<button type="button" class="btn" aria-label="统一命名 ' + esc(w.title) + '" onclick="normalizeNames(' + Number(w.id) + ')">命名</button>' +
-        '<button type="button" class="btn" aria-label="标记已看集数 ' + esc(w.title) + '" onclick="openWatched(' + Number(w.id) + ')">已看</button></div>' +
-        fixRow +
+        '<button type="button" class="btn primary" aria-label="追更 ' + esc(w.title) + '" ' + (running ? "disabled" : "") + ' onclick="startRun(' + Number(w.id) + ', false)">' + (running ? "正在检查更新" : "追更") + "</button>" +
+        '<div class="row"><button type="button" class="btn sm"' + (w.last_run_id ? ' onclick="showRun(' + Number(w.last_run_id) + ')"' : " disabled") + '>看详情</button>' +
+        '<div class="wmenu-wrap"><button type="button" class="btn sm" aria-haspopup="true" aria-label="更多操作 ' + esc(w.title) + '" onclick="toggleMenu(' + Number(w.id) + ', event)">更多</button>' + menu + "</div></div>" +
       "</div>" +
     "</div>";
   }).join("") + "</div>";
   fxEnter(box.querySelectorAll(".witem"),
           "w:" + list.map(function(w){ return w.id + (w.enabled ? "" : "-off"); }).join(","));
 }
+function toggleMenu(id, ev){
+  if (ev) ev.stopPropagation();
+  var el = $("menu-" + id);
+  if (!el) return;
+  var willOpen = el.classList.contains("hidden");
+  closeMenus();
+  if (willOpen){
+    el.classList.remove("hidden");
+    var item = el.closest(".witem");
+    if (item) item.classList.add("menu-open");     // 抬到其它卡片之上
+  }
+}
+function closeMenus(){
+  document.querySelectorAll(".wmenu").forEach(function(m){ m.classList.add("hidden"); });
+  document.querySelectorAll(".witem.menu-open").forEach(function(i){ i.classList.remove("menu-open"); });
+}
+document.addEventListener("click", closeMenus);
+window.addEventListener("resize", closeMenus);
+
+/* ---------------- 首页「今天」摘要：不做推送通知，这是用户无感看到结果的唯一载体 ---------------- */
+async function loadSummary(){
+  try { S.summary = await api("/api/summary"); } catch(e){ S.summary = null; }
+  renderSummary();
+}
+function renderSummary(){
+  var box = $("todayBox");
+  if (!box) return;
+  var s = S.summary;
+  if (!s){ box.innerHTML = ""; return; }
+  var rows = [];
+  (s.decide || []).forEach(function(d){
+    var act = d.action === "repair" ? '<button class="btn sm primary" onclick="repairWatch(' + Number(d.watch_id) + ')">一键补齐</button>'
+      : d.action === "bind" ? '<button class="btn sm primary" onclick="openBind()">去绑定</button>'
+      : '<button class="btn sm" onclick="switchTab(\'settings\')">去设置</button>';
+    rows.push('<div class="trow"><span class="tl decide">需要你决定</span><span class="tt">' +
+      (d.title ? "《" + esc(d.title) + "》" : "") + esc(d.text) + "</span>" + act + "</div>");
+  });
+  (s.updated || []).forEach(function(u){
+    rows.push('<div class="trow"><span class="tl ok">今天有更新</span><span class="tt">《' + esc(u.title) + "》" + esc(u.text) + "</span></div>");
+  });
+  (s.handled || []).forEach(function(h){
+    rows.push('<div class="trow"><span class="tl">已自动处理</span><span class="tt">《' + esc(h.title) + "》" + esc(h.text) + "</span></div>");
+  });
+  if (!rows.length){
+    rows.push('<div class="trow"><span class="tl ok">一切正常</span><span class="tt">' +
+      (s.last_check ? ("上次检查 " + fmtTime(s.last_check)) : "还没有检查过") + "</span></div>");
+  }
+  var ver = CHANGELOG.current ? ("v" + CHANGELOG.current + " 更新了什么") : "更新日志";
+  box.innerHTML = '<div class="panel today">' + rows.join("") +
+    '<div class="tfoot"><button type="button" class="btn sm ghost" onclick="openChangelog()">' + esc(ver) + "</button>" +
+    '<button type="button" class="btn sm ghost" onclick="refreshReconcile()">检查一致性</button></div></div>';
+}
+
+/* ---------------- 一键补齐（网盘缺 + 本地缺合并；已看的集不补） ---------------- */
+async function repairWatch(id){
+  var w = S.watches.filter(function(x){ return x.id === id; })[0];
+  if (!w) return;
+  var rc = w.reconcile || {};
+  var cloud = (rc.cloud_missing || []).length > 0;
+  if (cloud){
+    var ok = await confirmDialog({
+      title: "补齐《" + w.title + "》？",
+      text: "会重新找来源，把网盘里缺的集存进去" +
+        ((rc.local_missing || []).length ? "，存好后再把本地缺的下载回来" : "") +
+        "。\n已经标成「已看 / 起始集之前」的集不会补。",
+      okText: "开始补齐"
+    });
+    if (!ok) return;
+  }
+  try {
+    var r = await api("/api/watches/" + id + "/repair", { method: "POST", body: {} });
+    toast(r.run_started ? "已开始补齐，跑完会刷新列表" : ("已重新排队 " + (r.requeued || 0) + " 个文件"), "ok");
+    await loadWatches(); await loadSummary();
+  } catch(e){ if (!(e && e.silent)) toast(e.message, "error"); }
+}
+async function toggleAutoRepair(id, on){
+  try {
+    await api("/api/watches/" + id, { method: "PUT", body: { auto_repair: !!on } });
+    toast(on ? "已开启这部追更的自动补齐" : "已关闭这部追更的自动补齐", "ok");
+    await loadWatches();
+  } catch(e){ toast(e.message, "error"); }
+}
+async function enableAutoDownload(){
+  try {
+    await api("/api/settings", { method: "PUT", body: { download_auto: true } });
+    toast("已开启：存到网盘后自动下载到本地", "ok");
+    await loadSettings(); await loadWatches();
+  } catch(e){ toast(e.message, "error"); }
+}
+
 /* ---------------- 四端对账：立即对账 + 一键修复 ---------------- */
 async function refreshReconcile(){
   var btn = $("reconcileBtn");
@@ -1641,23 +1782,6 @@ async function refreshReconcile(){
     await loadSubscriptions();
   } catch(e){ if (!(e && e.silent)) toast(e.message, "error"); }
   finally { if (btn){ btn.classList.remove("loading"); btn.disabled = false; } }
-}
-async function repairWatch(id, opts){
-  var w = S.watches.filter(function(x){ return x.id === id; })[0];
-  if (!w) return;
-  var label = opts.cloud ? "补转存" : "重下缺失";
-  var ok = await confirmDialog({
-    title: "对「" + w.title + "」执行" + label + "？",
-    text: opts.cloud ? "会按夸克目录里实际存在的内容重新比对，把云端缺的集重新搜索并转存。"
-                     : "会把本地已经不存在的文件重新加入下载队列。",
-    okText: label
-  });
-  if (!ok) return;
-  try {
-    var r = await api("/api/watches/" + id + "/repair", { method: "POST", body: opts });
-    toast(opts.cloud ? "已开始补转存，跑完后刷新列表" : ("已重新排队 " + (r.requeued || 0) + " 个文件"), "ok");
-    await loadWatches();
-  } catch(e){ if (!(e && e.silent)) toast(e.message, "error"); }
 }
 async function normalizeNames(id){
   var w = S.watches.filter(function(x){ return x.id === id; })[0];
@@ -2705,7 +2829,7 @@ async function changePassword(){
 
 
 /* ---------------- 已看集数（跳过） ---------------- */
-var WATCHED = { id: null, sel: {}, max: 40, others: "", season: 1 };
+var WATCHED = { id: null, sel: {}, max: 40, others: [], season: 1 };
 function watchedParse(text){
   var out = {};
   (text || "").split(/[,，;；、\s]+/).forEach(function(tok){
@@ -2725,38 +2849,55 @@ function openWatched(id){
   WATCHED.season = Number(w.season || 1);
   WATCHED.sel = {};
   WATCHED.others = [];
-  var maxSel = 0;
+  var nums = [];
   (w.skip_units || "").split(",").filter(Boolean).forEach(function(u){
     var m = /^S(\d+)E(\d+)$/.exec(u);
     if (!m) return;
     if (Number(m[1]) !== WATCHED.season){ WATCHED.others.push(u); return; }
-    var ep = Number(m[2]);
-    WATCHED.sel[ep] = true;
-    if (ep > maxSel) maxSel = ep;
+    nums.push(Number(m[2]));
   });
-  WATCHED.max = Math.max(40, Number(w.expected_episodes || 0), maxSel);
-  $("watchedTitle").textContent = "哪些看过了 · 《" + w.title + "》";
+  nums.sort(function(a, b){ return a - b; });
+  // 起始集 = 已看标记里「从第 1 集开始连续的那一段」+ 1；其余算零散的跳过
+  var prefix = 0;
+  while (nums.indexOf(prefix + 1) >= 0) prefix++;
+  nums.forEach(function(n){ if (n > prefix) WATCHED.sel[n] = true; });
+  WATCHED.max = Math.max(40, Number(w.expected_episodes || 0), nums.length ? Math.max.apply(null, nums) : 0);
+  $("watchedTitle").textContent = "从第几集开始追 / 哪些看过了 · 《" + w.title + "》";
+  $("watchedStart").value = prefix ? String(prefix + 1) : "";
   $("watchedInput").value = "";
   renderWatched();
-  openModal("mWatched");
+  openModal("mWatched", "#watchedStart");
+}
+function watchedStartVal(){
+  var v = parseInt($("watchedStart").value || "1", 10);
+  return (isNaN(v) || v < 1) ? 1 : v;
 }
 function renderWatched(){
-  var html = "";
+  var start = watchedStartVal(), html = "";
   for (var n = 1; n <= WATCHED.max; n++){
-    html += '<button type="button" class="chip' + (WATCHED.sel[n] ? " on" : "") + '" aria-pressed="' +
-      (WATCHED.sel[n] ? "true" : "false") + '" aria-label="第 ' + n + ' 集" onclick="toggleWatched(' + n + ')">' + n + "</button>";
+    if (n < start){
+      html += '<button type="button" class="chip auto" aria-pressed="true" aria-label="第 ' + n + ' 集（起始集之前，自动跳过）" onclick="toast(\'这是起始集之前自动跳过的，改上面的起始集即可\')">' + n + "</button>";
+    } else {
+      html += '<button type="button" class="chip' + (WATCHED.sel[n] ? " on" : "") + '" aria-pressed="' +
+        (WATCHED.sel[n] ? "true" : "false") + '" aria-label="第 ' + n + ' 集" onclick="toggleWatched(' + n + ')">' + n + "</button>";
+    }
   }
   $("watchedGrid").innerHTML = html;
-  var count = Object.keys(WATCHED.sel).filter(function(k){ return WATCHED.sel[k]; }).length;
-  $("watchedCount").textContent = count ? ("已选 " + count + " 集") : "尚未标记";
+  var extras = Object.keys(WATCHED.sel).filter(function(k){ return WATCHED.sel[k] && Number(k) >= start; }).length;
+  $("watchedCount").textContent = (start > 1 ? ("从第 " + start + " 集开始") : "从第 1 集开始") +
+    (extras ? (" · 另外跳过 " + extras + " 集") : "");
 }
-function toggleWatched(n){ WATCHED.sel[n] = !WATCHED.sel[n]; renderWatched(); }
+function toggleWatched(n){
+  if (n < watchedStartVal()) return;          // 起始集之前的由起始集决定
+  WATCHED.sel[n] = !WATCHED.sel[n];
+  renderWatched();
+}
 function extendWatched(){ WATCHED.max += 20; renderWatched(); }
 function clearWatched(){ WATCHED.sel = {}; $("watchedInput").value = ""; renderWatched(); }
 function applyWatchedInput(){
-  var picked = watchedParse($("watchedInput").value);
-  var keys = Object.keys(picked);
-  if (!keys.length){ toast("没识别出集数，用「1-10, 15」这种写法", "error"); return; }
+  var picked = watchedParse($("watchedInput").value), start = watchedStartVal();
+  var keys = Object.keys(picked).filter(function(k){ return Number(k) >= start; });
+  if (!keys.length){ toast("没识别出集数（起始集之前的会自动跳过）", "error"); return; }
   keys.forEach(function(k){ WATCHED.sel[k] = true; });
   var maxSel = Math.max.apply(null, keys.map(Number));
   if (maxSel > WATCHED.max) WATCHED.max = maxSel;
@@ -2765,18 +2906,20 @@ function applyWatchedInput(){
 }
 async function saveWatched(){
   var pad = function(n){ return (n < 10 ? "0" : "") + n; };
-  var units = Object.keys(WATCHED.sel).filter(function(k){ return WATCHED.sel[k]; }).map(function(n){
+  var start = watchedStartVal();
+  var extras = Object.keys(WATCHED.sel).filter(function(k){ return WATCHED.sel[k] && Number(k) >= start; }).map(function(n){
     return "S" + pad(WATCHED.season) + "E" + pad(Number(n));
   });
-  var payload = units.concat(WATCHED.others).join(",");     // 其它季的已看标记原样保留
+  var body = { start_episode: start, skip_units: extras.concat(WATCHED.others).join(",") };
   var btn = $("watchedSave"); btn.classList.add("loading"); btn.disabled = true;
   try {
-    var res = await api("/api/watches/" + WATCHED.id, { method: "PUT", body: { skip_units: payload } });
+    var res = await api("/api/watches/" + WATCHED.id, { method: "PUT", body: body });
     closeModal("mWatched");
     var dropped = (res && res.dropped) || 0;
-    toast((units.length ? ("已标记 " + units.length + " 集为已看，后续不再处理") : "已清空已看标记") +
-          (dropped ? ("；已取消 " + dropped + " 个排队中的下载") : ""), "ok");
-    await loadWatches();
+    toast((start > 1 ? ("已设为从第 " + start + " 集开始") : "已设为从第 1 集开始") +
+      (extras.length ? ("，另外跳过 " + extras.length + " 集") : "") +
+      (dropped ? ("；已取消 " + dropped + " 个排队中的下载") : ""), "ok");
+    await loadWatches(); await loadSummary();
   } catch(e){ toast(e.message, "error"); }
   finally { btn.classList.remove("loading"); btn.disabled = false; }
 }

@@ -112,7 +112,10 @@ DEFAULT_SETTINGS: dict = {
     "auto_create_dir": True,        # 目标目录不存在时自动创建
     # 转存后把网盘里的文件改成规范名（剧名 (年份) S01E01.mkv），两边命名统一，增量比对不再靠猜
     "rename_after_save": True,
-    "csrf_protect": True,           # 跨站写保护（只拦浏览器能不经预检就跨站发出的请求）
+    "csrf_protect": True,           # 跨站写保护（只拦浏览器能不经预检就跨站发出的写操作）
+    # 四端对账发现差异后自动补齐（云端缺→重新找源存网盘；本地缺→重新下载）。
+    # 默认开：网盘内容随时可能被清理，等用户发现往往已经晚了。每次补齐都会留痕，可按追更或全局关闭。
+    "auto_repair": True,
     "default_interval_minutes": 360,
     "default_auto_save": False,     # 新建追更默认只预览不转存
     "search_pages": 2,              # 每个关键词抓取搜索站几页（每页约 10 条）

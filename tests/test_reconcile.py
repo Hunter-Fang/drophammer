@@ -139,3 +139,39 @@ def test_recognize_cloud_units_matches_canonical_name():
         ["Season 01/新聊斋 (2026) S01E03.mp4"], title="新聊斋", year="2026", kind="tv", season=1,
         aliases={}, saved_units=saved)
     assert units == {"S01E03"}
+
+
+def test_plan_repair_reports_both_sides(tmp_path):
+    w = _watch()
+    _settings(tmp_path)
+    for n in (1, 2):
+        db.upsert_saved_item(int(w["id"]), f"S01E{n:02d}", 1, n, f"S01E{n:02d}.mkv", "u", "t", 0, 1)
+    _run(int(w["id"]), ["S01E01"])                    # 网盘只剩第 1 集
+    gone = tmp_path / "新聊斋 (2026)" / "新聊斋 (2026) S01E02.mkv"
+    gone.parent.mkdir(parents=True, exist_ok=True)
+    _done(int(w["id"]), "S01E02", gone)               # 本地也没有
+    plan = reconcile.plan_repair(w, db.get_settings())
+    assert plan["cloud"] is True and plan["local"] is True
+    assert plan["cloud_missing"] == ["S01E02"] and plan["local_missing"] == ["S01E02"]
+
+
+def test_auto_repair_due_respects_switches_and_cooldown(tmp_path):
+    import time
+    w = _watch()
+    _settings(tmp_path)
+    db.upsert_saved_item(int(w["id"]), "S01E01", 1, 1, "S01E01.mkv", "u", "t", 0, 1)
+    _run(int(w["id"]), [])                            # 网盘一个都没有 → 有差异
+    assert reconcile.auto_repair_due() and reconcile.auto_repair_due()[0]["watch"]["id"] == w["id"]
+
+    db.update_watch(int(w["id"]), {"auto_repair": 0})  # 这部关掉
+    assert reconcile.auto_repair_due() == []
+    db.update_watch(int(w["id"]), {"auto_repair": 1})
+
+    db.update_settings({"auto_repair": False})          # 全局关掉
+    assert reconcile.auto_repair_due() == []
+    db.update_settings({"auto_repair": True})
+
+    db.update_watch(int(w["id"]), {"auto_repair_at": time.time()})   # 冷却中
+    assert reconcile.auto_repair_due() == []
+    db.update_watch(int(w["id"]), {"auto_repair_at": 0})
+    assert reconcile.auto_repair_due()

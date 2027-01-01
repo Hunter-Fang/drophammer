@@ -396,3 +396,30 @@ def test_changelog_is_structured_and_matches_current_version():
             assert isinstance(latest[key], list) and latest[key]
     for fb in latest.get("feedback", []):
         assert fb.get("quote") and fb.get("how"), "反馈必须带原话与处理方式"
+
+
+def test_summary_lists_what_needs_decision(tmp_path):
+    """首页「今天」摘要：没绑夸克、没选下载目录都要提示；有差异的追更要列出来。"""
+    db.update_settings({"download_root": "", "library_root": "/自动追更"})
+    w = client.post("/api/watches", json=WATCH).json()
+    db.upsert_saved_item(int(w["id"]), "S01E01", 1, 1, "S01E01.mkv", "u", "t", 0, 1)
+    rid = db.create_run(int(w["id"]), "manual", False)
+    db.finish_run(rid, "ok", "已存 0 · 资源共 1 · 缺 1 · 无需补更",
+                  {"cloud_units": [], "cloud_state": "ok", "recorded_units": ["S01E01"]})
+    s = client.get("/api/summary").json()
+    kinds = [d["kind"] for d in s["decide"]]
+    assert "bind" in kinds and "dir" in kinds and "cloud" in kinds
+    assert s["all_clear"] is False
+    assert s["last_check"]
+
+
+def test_repair_auto_decides_and_refuses_when_consistent(tmp_path):
+    """一键补齐：不传参数就按对账结果判断；没有差异时明确拒绝。"""
+    db.update_settings({"download_root": str(tmp_path), "library_root": "/自动追更"})
+    w = client.post("/api/watches", json=WATCH).json()
+    assert client.post(f"/api/watches/{w['id']}/repair", json={}).status_code == 400
+    row, _ = db.upsert_download(int(w["id"]), "S01E01", "S01E01.mkv", "fid", 100,
+                                str(tmp_path / "S01E01.mkv"))
+    db.update_download(int(row["id"]), status="done", downloaded=100)
+    r = client.post(f"/api/watches/{w['id']}/repair", json={}).json()
+    assert r["ok"] and r["local"] is True and r["cloud"] is False and r["requeued"] == 1

@@ -41,6 +41,22 @@ class Scheduler:
             subscription.sync_due()
         except Exception:  # noqa: BLE001
             traceback.print_exc()
+        # 自动补齐：有差异 + 开了开关 + 冷却已过的追更（网盘缺→重新找源存网盘；本地缺→重新下载）
+        try:
+            from . import reconcile, repair
+            for item in reconcile.auto_repair_due():
+                if self._stop.is_set() or self.watcher.is_busy():
+                    break
+                w, plan = item["watch"], item["plan"]
+                try:
+                    repair.start_repair(self.watcher, int(w["id"]), cloud=plan["cloud"],
+                                        local=plan["local"], auto=True)
+                    db.add_log("system", "info", f"自动补齐：{w['title']}",
+                               f"网盘缺 {len(plan['cloud_missing'])} 集 · 本地缺 {len(plan['local_missing'])} 集")
+                except RuntimeError:
+                    break
+        except Exception:  # noqa: BLE001
+            traceback.print_exc()
         if self.watcher.is_busy():
             return
         for w in db.due_watches():

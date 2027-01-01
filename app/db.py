@@ -67,6 +67,8 @@ CREATE TABLE IF NOT EXISTS watches (
     auto_save INTEGER NOT NULL DEFAULT 0,
     enabled INTEGER NOT NULL DEFAULT 1,
     interval_minutes INTEGER NOT NULL DEFAULT 360,
+    auto_repair INTEGER NOT NULL DEFAULT 1,
+    auto_repair_at REAL NOT NULL DEFAULT 0,
     last_run_at TEXT NOT NULL DEFAULT '',
     last_status TEXT NOT NULL DEFAULT '',
     last_message TEXT NOT NULL DEFAULT '',
@@ -242,6 +244,8 @@ def init_db() -> None:
             "unit_mode": "TEXT NOT NULL DEFAULT ''",
             "pubdate": "TEXT NOT NULL DEFAULT ''",
             "skip_units": "TEXT NOT NULL DEFAULT ''",
+            "auto_repair": "INTEGER NOT NULL DEFAULT 1",
+            "auto_repair_at": "REAL NOT NULL DEFAULT 0",
         }.items():
             if col not in cols:
                 conn.execute(f"ALTER TABLE watches ADD COLUMN {col} {ddl}")
@@ -447,7 +451,7 @@ WATCH_FIELDS = [
     "title", "douban_id", "year", "kind", "season", "keywords", "aliases", "expected_episodes",
     "duration_minutes", "unit_mode", "pubdate", "skip_units", "cover_url", "target_dir", "target_fid",
     "include_words", "exclude_words", "quality_pref", "max_candidates", "max_saves_per_run",
-    "allow_archive", "auto_save", "enabled", "interval_minutes",
+    "allow_archive", "auto_save", "enabled", "interval_minutes", "auto_repair", "auto_repair_at",
 ]
 WATCH_DEFAULTS: dict[str, Any] = {
     "title": "", "douban_id": "", "year": "", "kind": "tv", "season": 1, "keywords": "", "aliases": "",
@@ -456,6 +460,7 @@ WATCH_DEFAULTS: dict[str, Any] = {
     "target_dir": "", "target_fid": "", "include_words": "", "exclude_words": "",
     "quality_pref": "auto", "max_candidates": 4, "max_saves_per_run": 30,
     "allow_archive": 0, "auto_save": 0, "enabled": 1, "interval_minutes": 360,
+    "auto_repair": 1, "auto_repair_at": 0,
 }
 
 
@@ -471,11 +476,17 @@ def _clean_watch(data: dict) -> dict:
                     v = max(0, int(float(v or 0)))
                 except (TypeError, ValueError):
                     v = 0
-            elif f in ("allow_archive", "auto_save", "enabled"):
+            elif f in ("allow_archive", "auto_save", "enabled", "auto_repair"):
                 v = 1 if v in (True, 1, "1", "true", "True", "on") else 0
             elif f in ("title", "douban_id", "year", "kind", "keywords", "aliases", "unit_mode",
                        "pubdate", "skip_units", "cover_url",
                        "target_dir", "target_fid", "include_words", "exclude_words", "quality_pref"):
+                v = str(v if v is not None else "").strip()
+            elif f == "auto_repair_at":
+                try:
+                    v = float(v or 0)
+                except (TypeError, ValueError):
+                    v = 0
                 v = str(v if v is not None else "").strip()
             out[f] = v
     return out

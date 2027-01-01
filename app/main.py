@@ -12,6 +12,7 @@ import shutil
 import threading
 import traceback
 import time as _time
+from datetime import date as _date
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -23,7 +24,7 @@ from fastapi import BackgroundTasks, Body, FastAPI, HTTPException, Query, Reques
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
 
-from . import auth, backup, config, db, douban, quark, reconcile, subscription
+from . import auth, backup, config, db, douban, quark, reconcile, repair, subscription
 from .align import align, items_from_paths, resolve
 from .episode import (apply_start_episode, canonical_file_name, format_skip_units, parse_skip_text,
                       skip_prefix_len)
@@ -507,6 +508,7 @@ class CookieIn(BaseModel):
 class WatchIn(BaseModel):
     title: str = ""
     start_episode: int | None = None      # 「从第几集开始追」：1..N-1 集标记为已看
+    auto_repair: bool | None = None       # 这部追更要不要自动补齐（默认开）
     douban_id: str = ""
     cover_url: str = ""
     year: str = ""
@@ -532,6 +534,7 @@ class WatchIn(BaseModel):
 class WatchPatch(BaseModel):
     title: str | None = None
     start_episode: int | None = None
+    auto_repair: bool | None = None
     douban_id: str | None = None
     cover_url: str | None = None
     year: str | None = None
@@ -577,9 +580,9 @@ class RunIn(BaseModel):
 
 
 class RepairIn(BaseModel):
-    """对账的一键修复：cloud=按云端为准补转存（跑一次巡检），local=把本地缺失的文件重新排队。"""
-    cloud: bool = False
-    local: bool = False
+    """一键补齐：不传就按对账结果自动判断（云端缺→重新找源存网盘；本地缺→重新下载）。"""
+    cloud: bool | None = None
+    local: bool | None = None
 
 
 class DirIn(BaseModel):
@@ -650,6 +653,8 @@ def _validate_watch_payload(data: dict) -> dict:
         # 「1-10, 15」这类输入统一规范成 S01E01,S01E02… 存库
         season = int(data.get("season") or 1)
         data["skip_units"] = format_skip_units(parse_skip_text(str(data["skip_units"] or ""), season))
+    if data.get("auto_repair") is not None:
+        data["auto_repair"] = 1 if data["auto_repair"] in (True, 1, "1", "true", "True", "on") else 0
     data.pop("start_episode", None)
     return data
 
@@ -835,6 +840,12 @@ def _decorate_watch(w: dict) -> dict:
     prefix = skip_prefix_len(str(w.get("skip_units") or ""), int(w.get("season") or 1))
     w["start_episode"] = prefix + 1
     w["skip_extra"] = max(0, len([u for u in str(w.get("skip_units") or "").split(",") if u.strip()]) - prefix)
+    # 「上次检查发现还缺第几集」——主操作旁边的那句承诺，让用户敢点「追更」
+    latest = db.latest_run(int(w["id"]))
+    plan = ((latest or {}).get("detail") or {}).get("plan") or {}
+    w["last_checked_at"] = str((latest or {}).get("started_at") or "")
+    w["last_missing"] = [str(u) for u in (plan.get("missing_units") or [])]
+    w["last_missing_pretty"] = [str(u) for u in (plan.get("missing_pretty") or [])]
     saved = db.list_saved_items(w["id"])
     w["saved_count"] = len(saved)
     w["saved_units"] = [s["unit"] for s in saved]
@@ -1169,21 +1180,79 @@ def reconcile_refresh():
 
 @app.post("/api/watches/{watch_id}/repair")
 def watch_repair(watch_id: int, body: RepairIn = Body(default_factory=RepairIn)):
-    """对账的一键修复。只有用户显式点「补转存 / 重下缺失」才会动数据。"""
-    if not db.get_watch(watch_id):
+    """一键补齐：网盘缺就重新找源存到网盘，本地缺就重新下载；已看的集一律不补。
+
+    不传 cloud / local 就按对账结果自动判断；补齐失败会转成「需要你决定」。
+    """
+    w = db.get_watch(watch_id)
+    if not w:
         raise HTTPException(404, "追更不存在")
-    if not (body.cloud or body.local):
-        raise HTTPException(400, "至少要选一项：cloud（补转存）或 local（重下缺失）")
-    requeued = downloader.requeue_missing(watch_id) if body.local else 0
-    run_id = None
-    if body.cloud:
-        if watcher.is_busy():
-            raise HTTPException(409, "已有巡检任务在运行，等它跑完再点")
-        run_id = db.create_run(watch_id, "manual", False)
-        threading.Thread(target=_bg_run, args=(watch_id, run_id, False), daemon=True).start()
-    if requeued:
-        db.add_log("download", "info", "重新下载缺失文件", f"追更 #{watch_id} · {requeued} 个")
-    return {"ok": True, "requeued": requeued, "run_started": run_id is not None, "run_id": run_id}
+    plan = reconcile.plan_repair(w, db.get_settings())
+    cloud = plan["cloud"] if body.cloud is None else body.cloud
+    local = plan["local"] if body.local is None else body.local
+    if not (cloud or local):
+        raise HTTPException(400, "没有需要补齐的：网盘和本地都对得上")
+    try:
+        out = repair.start_repair(watcher, watch_id, cloud=cloud, local=local, auto=False)
+    except RuntimeError as e:
+        raise HTTPException(409, str(e)) from e
+    out.update({"cloud": cloud, "local": local,
+                "cloud_missing": plan["cloud_missing"], "local_missing": plan["local_missing"]})
+    return out
+
+
+@app.get("/api/summary")
+def summary():
+    """首页「今天」摘要：需要你决定 / 今天有更新 / 已自动处理。
+
+    这是不做推送通知之后用户「无感看到结果」的唯一载体，所以宁可少而准。
+    """
+    settings = db.get_settings()
+    today = _date.today().isoformat()
+    decide: list[dict] = []
+    updated: list[dict] = []
+    handled: list[dict] = []
+    acct = db.get_account()
+    if not acct.get("bound"):
+        decide.append({"kind": "bind", "text": "还没有绑定夸克网盘", "action": "bind"})
+    elif str(acct.get("status") or "") == "invalid":
+        decide.append({"kind": "bind", "text": "夸克登录已失效，重新绑定后才能继续", "action": "bind"})
+    if not (settings.get("download_root") or "").strip():
+        decide.append({"kind": "dir", "text": "还没有选本地下载目录", "action": "settings"})
+    last_check = ""
+    for w in db.list_watches():
+        wid = int(w["id"])
+        r = reconcile.for_watch(w, settings)
+        if r["cloud_missing"]:
+            decide.append({"kind": "cloud", "watch_id": wid, "title": w["title"],
+                           "text": f"网盘少了 {len(r['cloud_missing'])} 集", "action": "repair"})
+        if r["local_missing"]:
+            decide.append({"kind": "local", "watch_id": wid, "title": w["title"],
+                           "text": f"本地少了 {len(r['local_missing'])} 集", "action": "repair"})
+        run = db.latest_run(wid)
+        if not run:
+            continue
+        started = str(run.get("started_at") or "")
+        last_check = max(last_check, started)
+        if not started.startswith(today):
+            continue
+        d = run.get("detail") or {}
+        saved = (d.get("execution") or {}).get("saved") or []
+        enqueued = (d.get("download") or {}).get("enqueued") or 0
+        if run.get("status") == "ok" and (saved or enqueued):
+            # 摘要面向用户：说结果，不把「已存 N · 资源共 M · 缺 K」这种内部文案甩出去
+            parts = []
+            if saved:
+                parts.append(f"存了 {len(saved)} 集到网盘")
+            if enqueued:
+                parts.append(f"下载 {enqueued} 集到本地")
+            updated.append({"watch_id": wid, "title": w["title"], "text": "，".join(parts) or "有更新"})
+        elif run.get("trigger") == "auto":
+            handled.append({"watch_id": wid, "title": w["title"],
+                            "text": run.get("message") or "已自动补齐"})
+    return {"decide": decide[:6], "updated": updated[:6], "handled": handled[:6],
+            "last_check": last_check,
+            "all_clear": not (decide or updated or handled)}
 
 
 @app.get("/api/runs")

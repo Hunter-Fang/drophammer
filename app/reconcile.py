@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import os
+import time
 from dataclasses import dataclass, field
 
 from . import db
@@ -18,6 +19,7 @@ from .downloader import local_dir_for_watch
 from .episode import basename, canonical_file_name, is_archive, is_video, media_unit, parse_media
 
 LOCAL_SCAN_LIMIT = 5000
+AUTO_REPAIR_COOLDOWN = 6 * 3600      # 自动补齐的冷却：同一部剧 6 小时内不重复跑
 
 
 @dataclass
@@ -167,6 +169,47 @@ def for_watch(watch: dict, settings: dict, refresh_cloud: bool = False) -> dict:
         cloud_units, cloud_state = cloud_snapshot(int(watch["id"]))
     out = diff(recorded, cloud_units, cloud_state, local_snapshot(watch, settings))
     out["has_diff"] = bool(out["cloud_missing"] or out["local_missing"])
+    # 存量识别要给用户看：网盘里有多少个文件、其中多少认不出集号
+    run = db.latest_run(int(watch["id"]))
+    files = int(((run or {}).get("detail") or {}).get("existing_files") or 0)
+    out["cloud_files"] = files
+    out["unrecognized"] = max(0, files - len(out["cloud_units"])) if cloud_state == "ok" else 0
+    return out
+
+
+def plan_repair(watch: dict, settings: dict) -> dict:
+    """这次要补什么：云端缺（重新找源存到网盘）与本地缺（重新下载）。"""
+    r = for_watch(watch, settings)
+    return {
+        "cloud": bool(r["cloud_missing"]),
+        "local": bool(r["local_missing"]),
+        "cloud_missing": r["cloud_missing"],
+        "local_missing": r["local_missing"],
+        "cloud_state": r["cloud_state"],
+        "local_state": r["local_state"],
+    }
+
+
+def auto_repair_due(now: float | None = None) -> list[dict]:
+    """定时调用：挑出「有差异 + 开了自动补齐 + 冷却已过」的追更。
+
+    只挑不改：真正执行在 main._repair_bg（要起巡检与下载队列）。
+    """
+    now = time.time() if now is None else now
+    settings = db.get_settings()
+    if not settings.get("auto_repair", True):
+        return []
+    out: list[dict] = []
+    for w in db.list_watches():
+        if not int(w.get("enabled") or 0):
+            continue
+        if not int(w.get("auto_repair", 1) or 0):
+            continue
+        if now - float(w.get("auto_repair_at") or 0) < AUTO_REPAIR_COOLDOWN:
+            continue
+        plan = plan_repair(w, settings)
+        if plan["cloud"] or plan["local"]:
+            out.append({"watch": w, "plan": plan})
     return out
 
 
