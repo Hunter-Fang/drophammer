@@ -1710,6 +1710,8 @@ function renderWatches(){
     var msg = w.last_message || "", promise = "";
     if (!cloudMissing && (w.last_missing || []).length && w.last_checked_at){
       promise = "上次检查：还缺 " + w.last_missing.length + " 集（" + rangeText(w.last_missing_pretty || []) + "）";
+    } else if (!cloudMissing && !localMissing && w.last_status === "ok"){
+      msg = "已是最新";          // 没有差异也没有缺集：说人话，不甩「已存 N · 资源共 M · 缺 K」
     }
     var status = w.last_run_id
       ? '<div class="wstatus">' + (w.last_status ? statusPill(w.last_status) : "") +
