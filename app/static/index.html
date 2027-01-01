@@ -97,6 +97,8 @@ a{color:var(--ink);text-decoration:underline;text-decoration-color:var(--line);t
 a:hover{text-decoration-color:var(--ink-3);color:var(--ink)}
 button{font:inherit;color:inherit;cursor:pointer}
 input,select,textarea{font:inherit;color:var(--ink);background:var(--surface);border:1px solid var(--line);border-radius:var(--r-sm);padding:var(--s-2) var(--s-3);outline:none;width:100%;transition:border-color var(--t-fast) var(--ease),box-shadow var(--t-fast) var(--ease)}
+/* 复选框/单选框不是输入框：不能被上面的 width:100% 撑满，否则会把旁边的文字挤成一列 */
+input[type=checkbox],input[type=radio]{width:16px;height:16px;flex:none;margin:0;padding:0;accent-color:var(--accent-strong)}transition:border-color var(--t-fast) var(--ease),box-shadow var(--t-fast) var(--ease)}
 input:focus,select:focus,textarea:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
 textarea{resize:vertical;min-height:78px;font-family:ui-monospace,Consolas,monospace;font-size:var(--fs-12)}
 .hidden{display:none !important}
@@ -198,7 +200,7 @@ textarea{resize:vertical;min-height:78px;font-family:ui-monospace,Consolas,monos
 .wmain{flex:1;min-width:0;display:flex;flex-direction:column;gap:var(--s-2)}
 .wtitle{font-size:var(--fs-15);font-weight:600;display:flex;align-items:center;gap:var(--s-2);flex-wrap:wrap;line-height:1.35}
 .wtitle .yr{color:var(--ink-2);font-weight:400;font-size:var(--fs-13)}
-.wtitle a{font-size:var(--fs-12);color:var(--ink-3);font-weight:400}
+.wtitle a{font-size:var(--fs-12);color:var(--ink-3);font-weight:400;display:inline-flex;align-items:center;min-height:28px;padding:0 2px}
 .wmeta{display:flex;flex-wrap:wrap;gap:var(--s-1) var(--s-4);color:var(--ink-2);font-size:var(--fs-12);line-height:1.5}
 .wmeta b{color:var(--ink);font-weight:600;font-variant-numeric:tabular-nums}
 .wmeta .dir{word-break:break-all}
@@ -264,17 +266,22 @@ textarea{resize:vertical;min-height:78px;font-family:ui-monospace,Consolas,monos
 .g3{display:grid;grid-template-columns:repeat(3,1fr);gap:var(--s-3) var(--s-4)}
 @media (max-width:720px){ .g2,.g3{grid-template-columns:1fr} }
 .field label{display:block;font-size:var(--fs-12);font-weight:500;color:var(--ink-2);margin-bottom:var(--s-1)}
-.field .hint{font-size:var(--fs-12);color:var(--ink-3);margin-top:var(--s-1);line-height:1.5}
+.field .hint,.hint{font-size:var(--fs-12);color:var(--ink-3);margin-top:var(--s-1);line-height:1.5}
+.hint a,.tbl a{display:inline-flex;align-items:center;min-height:26px;padding:0 2px}
 .input-row{display:flex;gap:var(--s-2);align-items:center}
 .input-row input,.input-row select{flex:1;min-width:0}
-.tog-row{display:flex;align-items:center;gap:var(--s-3);padding:var(--s-3) 0;border-top:1px solid var(--line-2)}
+.tog-row{display:flex;align-items:center;gap:var(--s-3);padding:var(--s-3) 0;border-top:1px solid var(--line-2);flex-wrap:wrap}
+.tog-row > input,.tog-row > select{flex:none;width:auto;min-width:0}
+.tog-row input.num{width:76px}
+.tog-row .desc{min-width:min(220px,100%)}
 .tog-row:first-child{border-top:0}
 .tog-row .desc{flex:1;min-width:0}
 .tog-row .desc b{font-weight:500;font-size:var(--fs-13);display:block}
 .tog-row .desc span{color:var(--ink-2);font-size:var(--fs-12)}
-.switch{position:relative;width:36px;height:20px;border-radius:var(--r-pill);background:var(--line);border:0;flex:none;padding:0;transition:background var(--t-fast) var(--ease)}
-.switch::after{content:"";position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:#fff;transition:transform var(--t-fast) var(--ease);box-shadow:0 1px 2px rgba(0,0,0,.2)}
-.switch.on{background:var(--ink-2)} .switch.on::after{transform:translateX(16px)}
+.switch{position:relative;width:44px;height:26px;border-radius:var(--r-pill);background:var(--line);border:0;flex:none;padding:0;transition:background var(--t-fast) var(--ease)}
+.switch::before{content:"";position:absolute;inset:-6px -4px}   /* 命中区比视觉大一圈 */
+.switch::after{content:"";position:absolute;top:2px;left:2px;width:22px;height:22px;border-radius:50%;background:#fff;transition:transform var(--t-fast) var(--ease);box-shadow:0 1px 2px rgba(0,0,0,.2)}
+.switch.on{background:var(--ink-2)} .switch.on::after{transform:translateX(18px)}
 .set-foot{padding:var(--s-4);display:flex;justify-content:flex-end;gap:var(--s-3);border-top:1px solid var(--line-2)}
 
 /* ---------- 弹窗 ---------- */
@@ -482,6 +489,9 @@ footer.foot{color:var(--ink-3);font-size:var(--fs-12);text-align:center;margin-t
   *{animation-duration:.001ms !important;animation-iteration-count:1 !important;transition-duration:.001ms !important}
 }
 
+/* ---------- 反馈弹窗的勾选行 ---------- */
+.fb-check{display:flex;align-items:flex-start;gap:var(--s-2);font-size:var(--fs-12);color:var(--ink-2);cursor:pointer;margin-top:var(--s-2)}
+.fb-check input{margin-top:2px}
 /* ---------- 更新日志 ---------- */
 .ndot{width:7px;height:7px;border-radius:50%;background:var(--accent);margin-left:var(--s-1);flex:none}
 .chg-sum{display:flex;align-items:baseline;gap:var(--s-2);margin-bottom:var(--s-2)}
@@ -736,9 +746,13 @@ footer.foot{color:var(--ink-3);font-size:var(--fs-12);text-align:center;margin-t
       <div class="set-foot"><button class="btn primary" id="saveSettingsBtn" onclick="saveSettings()">保存设置</button></div>
     </div>
 
-    <div class="notice mt-4">
-      大锤追更（DropHammer）只做「找资源 → 只把缺的集存到你自己的夸克网盘 → 下载到本地」的自动化，不提供资源。搜索站为第三方站点，已内置限速；请不要把服务暴露到公网。
-      <div class="mt-2">哪里不顺手、想要什么功能？<a href="https://wj.qq.com/s2/29220868/qyjg/" target="_blank" rel="noreferrer">花两分钟填个问卷</a>，我会逐条看。</div>
+    <div class="panel mt-3">
+      <div class="set-body" style="padding-top:var(--s-4)">
+        <div class="notice">
+          大锤追更（DropHammer）只做「找资源 → 只把缺的集存到你自己的夸克网盘 → 下载到本地」的自动化，不提供资源。搜索站为第三方站点，已内置限速；请不要把服务暴露到公网。
+          <div class="mt-2">哪里不顺手、想要什么功能？<button type="button" class="btn sm ghost" onclick="openFeedback()">在应用里直接反馈</button>，我会逐条看。</div>
+        </div>
+      </div>
     </div>
   </section>
 
@@ -1036,7 +1050,7 @@ footer.foot{color:var(--ink-3);font-size:var(--fs-12);text-align:center;margin-t
     <div class="modal-body">
       <div class="field"><label for="fbText">哪里不顺手、想要什么功能？</label>
         <textarea id="fbText" placeholder="比如：某部剧一直找不到来源；某个按钮不知道是干什么的"></textarea></div>
-      <label class="small muted"><input type="checkbox" id="fbDiag" checked> 带上环境信息（版本、追更数量、最近几次处理结果；不含任何账号信息）</label>
+      <label class="fb-check"><input type="checkbox" id="fbDiag" checked><span>带上环境信息（版本、追更数量、最近几次处理结果；不含任何账号信息）</span></label>
       <div class="hint">提交后会记在应用日志里；内容也会自动复制，方便你直接发到 <a href="https://wj.qq.com/s2/29220868/qyjg/" target="_blank" rel="noreferrer">问卷</a> 或群里。</div>
       <div class="notice ok mt-2 hidden" id="fbResult"></div>
     </div>
@@ -3117,9 +3131,10 @@ function openSubManage(){
   $("subManageBody").innerHTML =
     '<div class="tog-row"><div class="desc"><b>新想看自动加入追更</b><span>关：只进片单，手动挑选</span></div>' +
     '<button class="switch' + (sub.auto_add ? " on" : "") + '" role="switch" aria-checked="' + (sub.auto_add ? "true" : "false") + '" aria-label="新想看自动加入追更" onclick="toggleAutoAdd(' + Number(sub.id) + ', this)"></button></div>' +
-    '<div class="tog-row"><div class="desc"><b>自动同步间隔</b><span>默认每 1 小时同步一次；' +
-    (sub.next_sync_at ? ("下次同步 " + fmtTime(new Date(sub.next_sync_at * 1000).toISOString())) : "") + '</span></div>' +
-    '<input id="subInterval" class="num" type="number" min="1" max="720" step="1" value="' + Number(sub.interval_hours || 1) + '" aria-label="自动同步间隔（小时）" onchange="saveInterval(' + Number(sub.id) + ', this.value)"><span class="muted small">小时</span></div>' +
+    '<div class="field mt-3"><label for="subInterval">自动同步间隔（小时）</label>' +
+    '<div class="input-row"><input id="subInterval" class="num" type="number" min="1" max="720" step="1" value="' + Number(sub.interval_hours || 1) + '" aria-label="自动同步间隔（小时）" onchange="saveInterval(' + Number(sub.id) + ', this.value)">' +
+    '<span class="muted small">默认每 1 小时同步一次</span></div>' +
+    (sub.next_sync_at ? ('<div class="hint">下次同步 ' + fmtTime(new Date(sub.next_sync_at * 1000).toISOString()) + '</div>') : "") + '</div>' +
     '<div class="row-end mt-3"><button class="btn" onclick="closeModal(\'mSub\');openWatchlist()">我的片单</button>' +
     '<button class="btn" id="subSyncBtn" onclick="syncSubscription(' + Number(sub.id) + ')">立即同步</button>' +
     '<button class="btn ghost err-text" onclick="unbindSubscription(' + Number(sub.id) + ')">解除绑定</button></div>';
