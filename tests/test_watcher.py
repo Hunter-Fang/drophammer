@@ -430,3 +430,20 @@ def test_cloud_state_unknown_when_quark_unavailable(patched):
     d = run["detail"]
     assert d["cloud_state"] == "unknown"
     assert d["cloud_units"] == []
+
+
+def test_unexpected_error_keeps_traceback_in_run_detail(patched, monkeypatch):
+    """意外异常：运行详情里要留完整堆栈（不然用户只看到一句 Python 报错，没法排查）。"""
+    w = make_watch()
+
+    def boom(*a, **kw):
+        raise AttributeError("'NoneType' object has no attribute 'group'")
+
+    monkeypatch.setattr(Watcher, "_do_run", boom)
+    run = Watcher().run_watch(w["id"], dry_run=True)
+    assert run["status"] == "error"
+    d = run["detail"]
+    assert "NoneType" in d["traceback"] and "Traceback" in d["traceback"]
+    assert any("程序缺陷" in x for x in d["errors"])
+    rows = [r for r in db.list_logs(limit=20) if "巡检失败" in r["title"]]
+    assert rows and "NoneType" in rows[0]["detail"]

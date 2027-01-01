@@ -193,17 +193,28 @@ def _collect_anchors(items: list[Item]) -> dict[str, int]:
     return anchors
 
 
+def _ep_sort_key(unit: str) -> tuple[int, int]:
+    m = _RE_EP_UNIT.match(unit)
+    return (int(m.group(1)), int(m.group(2))) if m else (10 ** 6, 0)
+
+
 def _order_pair(items: list[Item], res: AlignResult, scope: str) -> None:
     """同一批里日期命名与集号命名数量一致 → 按顺序一一配对。"""
     dates = sorted({i.unit for i in items if i.kind == "date"})
-    eps = sorted({i.unit for i in items if i.kind == "episode"},
-                 key=lambda u: (_RE_EP_UNIT.match(u).group(1), int(_RE_EP_UNIT.match(u).group(2))))
+    # 只拿真正的集号单元参与配对：电影单元是 "MOVIE"，它不是 SxxEyy，
+    # 直接丢进排序键会让 _RE_EP_UNIT.match(u) 返回 None 再 .group() → 整次巡检崩掉
+    # （用户反馈过：巡检失败: 'NoneType' object has no attribute 'group'）。
+    eps = sorted({i.unit for i in items if i.kind == "episode" and _RE_EP_UNIT.match(i.unit)},
+                 key=_ep_sort_key)
     if not dates or not eps or len(dates) != len(eps):
         return
-    d_nums = [int(_RE_DATE_UNIT.match(u).group(1)) for u in dates]
+    d_matches = [_RE_DATE_UNIT.match(u) for u in dates]
+    if any(m is None for m in d_matches):
+        return
+    d_nums = [int(m.group(1)) for m in d_matches if m]
     if len(set(d_nums)) != len(d_nums):
         return
-    e_nums = [int(_RE_EP_UNIT.match(u).group(2)) for u in eps]
+    e_nums = [int(_RE_EP_UNIT.match(u).group(2)) for u in eps]   # eps 已保证全部匹配
     if e_nums != list(range(e_nums[0], e_nums[0] + len(e_nums))):
         return                                    # 集号不连续（有缺集）→ 不硬配
     for d, e in zip(dates, eps):

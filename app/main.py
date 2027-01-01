@@ -10,6 +10,7 @@ import platform
 import re
 import shutil
 import threading
+import traceback
 import time as _time
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -1018,7 +1019,11 @@ def _bg_run(watch_id: int, run_id: int, dry_run: bool, trigger: str = "manual") 
     except BusyError as e:
         db.finish_run(run_id, "error", str(e), {})
     except Exception as e:  # noqa: BLE001
-        db.finish_run(run_id, "error", f"巡检失败: {e}", {})
+        # watcher 自己已经写过结果（含堆栈）时别用空详情覆盖掉
+        if not (db.get_run(run_id) or {}).get("status"):
+            db.finish_run(run_id, "error", f"巡检失败: {e}",
+                          {"errors": [str(e)], "traceback": traceback.format_exc()[-3000:]})
+        db.add_log("system", "error", "巡检异常", f"追更 #{watch_id} · {e}")
 
 
 # ------------------------------------------------------------------ 豆瓣片单订阅

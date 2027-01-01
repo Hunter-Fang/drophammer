@@ -94,3 +94,43 @@ def test_unaligned_units_are_not_transferred():
     plan = build_plan("tv", 1, "auto", False, [_cand("x", cand_files)], existing, align=res)
     assert plan.saves == []
     assert any("对不上号" in n for n in plan.notes)
+
+
+def test_movie_units_do_not_crash_alignment():
+    """电影单元是 "MOVIE"，不是 SxxEyy：排序配对时不能拿正则去 .group()。
+
+    用户反馈过：巡检失败: 'NoneType' object has no attribute 'group'（追更《欢迎来龙餐馆》）。
+    """
+    from app.align import AlignResult, _order_pair
+
+    items = (items_from_paths(["欢迎来龙餐馆 (2026).mkv"], "movie", 1, "existing")
+             + items_from_paths(["欢迎来龙餐馆 （2026）4k高清.mkv"], "movie", 1, "cand"))
+    assert {i.unit for i in items} == {"MOVIE"}
+    res = AlignResult()
+    _order_pair(items, res, "测试")               # 以前这里会抛 NoneType.group
+    out = align(items, default_season=1, pubdate="", expected_episodes=0)
+    assert out.mode in ("episode", "date")
+
+
+def test_order_pair_still_pairs_dates_with_episodes():
+    """正常情况不受影响：日期与集号数量一致且集号连续 → 按顺序配对。"""
+    from app.align import AlignResult, _order_pair
+
+    items = (items_from_paths(["2026.12.05.mp4", "2026.12.06.mp4"], "tv", 1, "existing")
+             + items_from_paths(["S01E01.mkv", "S01E02.mkv"], "tv", 1, "cand"))
+    res = AlignResult()
+    _order_pair(items, res, "测试")
+    assert res.aliases.get("D20261205") == "S01E01"
+    assert res.aliases.get("D20261206") == "S01E02"
+
+
+def test_order_pair_ignores_unparsable_episode_units():
+    """混进认不出的「集号类」单元时跳过它，不崩、也不影响正常配对。"""
+    from app.align import AlignResult, _order_pair
+
+    items = items_from_paths(["2026.12.05.mp4"], "tv", 1, "existing") \
+        + items_from_paths(["S01E01.mkv"], "tv", 1, "cand") \
+        + items_from_paths(["正片.mkv"], "movie", 1, "cand")
+    res = AlignResult()
+    _order_pair(items, res, "测试")
+    assert res.aliases.get("D20261205") == "S01E01"

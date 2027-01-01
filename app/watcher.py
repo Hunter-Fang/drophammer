@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import re
 import threading
+import traceback
 
 from . import config, db, douban
 from .align import align, items_from_paths, resolve
@@ -172,10 +173,14 @@ class Watcher:
             db.add_log("system", lvl, f"追更巡检：{watch['title']}",
                        f"{'预览' if dry_run else '执行'} · {message}")
         except Exception as e:  # noqa: BLE001
+            # 意外异常：把完整堆栈留在运行详情与应用日志里，排查时不用再让用户复现
+            tb = traceback.format_exc()[-3000:]
             detail["errors"].append(str(e))
+            detail["errors"].append("这是程序缺陷，完整堆栈已写入运行详情与应用日志（导出诊断包可见）")
+            detail["traceback"] = tb
             db.finish_run(run_id, "error", f"巡检失败: {e}", detail)
             db.touch_watch_result(watch_id, "error", f"巡检失败: {e}")
-            db.add_log("system", "error", f"追更巡检失败：{watch['title']}", str(e))
+            db.add_log("system", "error", f"追更巡检失败：{watch['title']}", f"{e}\n{tb[:1200]}")
         finally:
             self.active_run_id = None
             self.active_watch_id = None
