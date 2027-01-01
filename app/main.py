@@ -585,11 +585,6 @@ class RepairIn(BaseModel):
     local: bool | None = None
 
 
-class FeedbackIn(BaseModel):
-    text: str
-    diagnostics: bool = True
-
-
 class DirIn(BaseModel):
     path: str
 
@@ -683,41 +678,6 @@ def vendor_file(name: str):
         raise HTTPException(404, "没有这个文件")
     return FileResponse(target, media_type=_VENDOR_TYPES[target.suffix],
                         headers={"Cache-Control": "public, max-age=604800"})
-
-
-def _diagnostics_summary() -> dict:
-    """反馈/诊断用的环境摘要：不含任何 Cookie、令牌或个人信息。"""
-    settings = db.get_settings()
-    runs = db.list_runs(None, limit=5)
-    watches = db.list_watches()
-    out = {
-        "version": config.APP_VERSION,
-        "watches": len(watches),
-        "quark_bound": bool(db.get_account().get("bound")),
-        "download_root_set": bool((settings.get("download_root") or "").strip()),
-        "auto_repair": bool(settings.get("auto_repair", True)),
-        "recent_runs": [{"title": (r.get("detail") or {}).get("watch", {}).get("title", ""),
-                         "status": r.get("status"), "message": r.get("message"),
-                         "at": r.get("started_at")} for r in runs],
-        "diffs": [],
-    }
-    for w in watches[:10]:
-        r = reconcile.for_watch(w, settings)
-        if r["cloud_missing"] or r["local_missing"]:
-            out["diffs"].append({"title": w["title"], "cloud_missing": r["cloud_missing"],
-                                 "local_missing": r["local_missing"]})
-    return out
-
-
-@app.post("/api/feedback")
-def feedback(body: FeedbackIn):
-    """应用内反馈：写进应用日志（诊断包里能看到），并回一份可复制/可下载的文本。"""
-    text = (body.text or "").strip()
-    if not text:
-        raise HTTPException(400, "反馈内容不能为空")
-    diag = _diagnostics_summary() if body.diagnostics else {}
-    db.add_log("feedback", "info", "用户反馈", text[:2000])
-    return {"ok": True, "report": {"text": text, "diagnostics": diag}}
 
 
 @app.get("/api/data/export")

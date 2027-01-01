@@ -489,9 +489,8 @@ footer.foot{color:var(--ink-3);font-size:var(--fs-12);text-align:center;margin-t
   *{animation-duration:.001ms !important;animation-iteration-count:1 !important;transition-duration:.001ms !important}
 }
 
-/* ---------- 反馈弹窗的勾选行 ---------- */
-.fb-check{display:flex;align-items:flex-start;gap:var(--s-2);font-size:var(--fs-12);color:var(--ink-2);cursor:pointer;margin-top:var(--s-2)}
-.fb-check input{margin-top:2px}
+/* ---------- 说明里的链接（问卷等）：手机上可点区域够大 ---------- */
+.notice a{display:inline-flex;align-items:center;min-height:26px;padding:0 2px}
 /* ---------- 更新日志 ---------- */
 .ndot{width:7px;height:7px;border-radius:50%;background:var(--accent);margin-left:var(--s-1);flex:none}
 .chg-sum{display:flex;align-items:baseline;gap:var(--s-2);margin-bottom:var(--s-2)}
@@ -578,7 +577,7 @@ footer.foot{color:var(--ink-3);font-size:var(--fs-12);text-align:center;margin-t
     </nav>
     <div class="top-right">
       <span id="busyChip" class="busy" aria-live="polite"><svg class="mascot" data-mascot="work"></svg><span class="lbl">正在检查更新</span></span>
-      <button class="icobtn" onclick="openFeedback()" aria-label="反馈"><span data-icon="chat"></span><span class="lbl">反馈</span></button>
+      <a class="icobtn" href="https://wj.qq.com/s2/29220868/qyjg/" target="_blank" rel="noreferrer" aria-label="反馈（打开问卷）"><span data-icon="chat"></span><span class="lbl">反馈</span></a>
       <button class="icobtn" onclick="openLogs()" aria-label="打开日志与诊断"><span data-icon="terminal"></span><span class="lbl">日志</span></button>
       <button class="icobtn" id="cmdBtn" onclick="openCmd()" aria-label="打开命令面板" aria-keyshortcuts="Meta+K Control+K"><span data-icon="search"></span><span class="lbl">命令</span><kbd class="kbd">⌘K</kbd></button>
       <button class="icobtn" id="themeBtn" onclick="cycleTheme()" aria-label="切换深浅色"><span data-icon="moon"></span></button>
@@ -749,7 +748,7 @@ footer.foot{color:var(--ink-3);font-size:var(--fs-12);text-align:center;margin-t
       <div class="set-body" style="padding-top:var(--s-4)">
         <div class="notice">
           大锤追更（DropHammer）只做「找资源 → 只把缺的集存到你自己的夸克网盘 → 下载到本地」的自动化，不提供资源。搜索站为第三方站点，已内置限速；请不要把服务暴露到公网。
-          <div class="mt-2">哪里不顺手、想要什么功能？<button type="button" class="btn sm ghost" onclick="openFeedback()">在应用里直接反馈</button>，我会逐条看。</div>
+          <div class="mt-2">哪里不顺手、想要什么功能？<a href="https://wj.qq.com/s2/29220868/qyjg/" target="_blank" rel="noreferrer">去问卷说一声</a>，我会逐条看。</div>
         </div>
       </div>
     </div>
@@ -1040,24 +1039,6 @@ footer.foot{color:var(--ink-3);font-size:var(--fs-12);text-align:center;margin-t
       <div id="runList" class="panel scroll-x"></div>
     </div>
     <div class="modal-foot"><span class="muted small">每部剧的记录也可以在卡片上点「看详情」</span><button class="btn" type="button" id="runsRefreshBtn" onclick="loadRuns()">刷新</button></div>
-  </div>
-</div>
-
-<div class="mask" id="mFeedback" role="dialog" aria-modal="true" aria-labelledby="fbTitle">
-  <div class="modal">
-    <div class="modal-head"><h3 id="fbTitle">反馈</h3><button class="x" type="button" aria-label="关闭弹窗" onclick="closeModal('mFeedback')">×</button></div>
-    <div class="modal-body">
-      <div class="field"><label for="fbText">哪里不顺手、想要什么功能？</label>
-        <textarea id="fbText" placeholder="比如：某部剧一直找不到来源；某个按钮不知道是干什么的"></textarea></div>
-      <label class="fb-check"><input type="checkbox" id="fbDiag" checked><span>带上环境信息（版本、追更数量、最近几次处理结果；不含任何账号信息）</span></label>
-      <div class="hint">提交后会记在应用日志里；内容也会自动复制，方便你直接发到 <a href="https://wj.qq.com/s2/29220868/qyjg/" target="_blank" rel="noreferrer">问卷</a> 或群里。</div>
-      <div class="notice ok mt-2 hidden" id="fbResult"></div>
-    </div>
-    <div class="modal-foot">
-      <button class="btn" type="button" onclick="closeModal('mFeedback')">关闭</button>
-      <button class="btn" type="button" onclick="copyFeedback()">复制内容</button>
-      <button class="btn primary" type="button" id="fbSend" onclick="sendFeedback()">提交</button>
-    </div>
   </div>
 </div>
 
@@ -1434,38 +1415,6 @@ function friendlyError(msg){
     if (rules[i][0].test(m)) return m.replace(rules[i][0], rules[i][1]);
   }
   return m;
-}
-/* ---------------- 应用内反馈：带上环境信息，不含任何账号数据 ---------------- */
-var FB = { report: null };
-function openFeedback(){
-  $("fbText").value = "";
-  $("fbResult").classList.add("hidden");
-  FB.report = null;
-  openModal("mFeedback", "#fbText");
-}
-function feedbackText(){
-  var r = FB.report || { text: ($("fbText").value || "").trim(), diagnostics: null };
-  var out = "【大锤追更反馈】\n" + r.text;
-  if (r.diagnostics) out += "\n\n--- 环境信息 ---\n" + JSON.stringify(r.diagnostics, null, 2);
-  return out;
-}
-async function sendFeedback(){
-  var text = ($("fbText").value || "").trim();
-  if (!text){ toast("先写一句吧", "error"); return; }
-  var btn = $("fbSend"); btn.classList.add("loading"); btn.disabled = true;
-  try {
-    var r = await api("/api/feedback", { method: "POST", body: { text: text, diagnostics: $("fbDiag").checked } });
-    FB.report = r.report;
-    $("fbResult").classList.remove("hidden");
-    $("fbResult").textContent = "已记下，谢谢！内容也复制好了，可以直接发到问卷或群里。";
-    try { await navigator.clipboard.writeText(feedbackText()); } catch(e){}
-    toast("反馈已提交", "ok");
-  } catch(e){ toast(e.message, "error"); }
-  finally { btn.classList.remove("loading"); btn.disabled = false; }
-}
-async function copyFeedback(){
-  try { await navigator.clipboard.writeText(feedbackText()); toast("已复制", "ok"); }
-  catch(e){ toast("复制失败，请手动选中复制", "error"); }
 }
 function exportData(){ window.location.href = S.base + "/api/data/export"; }
 function fmtTime(iso){

@@ -1035,7 +1035,7 @@ def delete_downloads_by_status(statuses: tuple[str, ...]) -> int:
 
 # ---------------------------------------------------------------- logs（应用内日志，供「日志与诊断」）
 
-LOG_CATEGORIES = ("download", "account", "settings", "system", "feedback")
+LOG_CATEGORIES = ("download", "account", "settings", "system")
 LOG_LEVELS = ("success", "info", "warn", "error")
 
 

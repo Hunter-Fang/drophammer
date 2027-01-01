@@ -1,12 +1,15 @@
-"""页面结构：标签必须配平，设置页的内容必须留在设置页里。
+"""页面结构：标签必须配平，设置页的内容必须留在设置页里，反馈只有「打开问卷」这一个动作。
 
 1.9.0 起设置页多了一个 </div>，浏览器把「进阶 / 专家 / 保存设置」挪到面板外、把底部说明挪到
 <body> 最外层——结果「追更」「下载」页底部也会多出一条通栏灰带。样式改不掉结构问题，这里兜住。
+另外，「应用内反馈」（写本地日志 + 复制剪贴板）收不到别人的反馈，已删除：点反馈就是打开问卷。
 """
 from html.parser import HTMLParser
 from pathlib import Path
 
 HTML = Path(__file__).resolve().parents[1] / "app" / "static" / "index.html"
+MAIN = HTML.parents[1] / "main.py"
+FEEDBACK_URL = "https://wj.qq.com/s2/29220868/qyjg/"
 VOID = {"input", "br", "img", "meta", "link", "hr", "source", "area", "base", "col", "embed", "param", "track", "wbr"}
 
 
@@ -82,11 +85,26 @@ def test_settings_layers_and_save_button_live_in_one_panel():
 
 
 def test_settings_footer_note_stays_inside_settings():
-    """底部说明（含「在应用里直接反馈」）只能在设置页的面板里，不能漏到别的页面。"""
+    """底部说明（含问卷入口）只能在设置页的面板里，不能漏到别的页面。"""
     p = _parse()
-    buttons = [c for c in p.chains if c[0]["tag"] == "button" and "openFeedback()" in (c[0].get("onclick") or "")]
-    in_notice = [c for c in buttons if _has(c, "div", **{"class": "notice"})]
-    assert len(in_notice) == 1, "底部说明里的反馈入口应当只有一个"
+    links = [c for c in p.chains if c[0]["tag"] == "a" and FEEDBACK_URL in (c[0].get("href") or "")]
+    in_notice = [c for c in links if _has(c, "div", **{"class": "notice"})]
+    assert len(in_notice) == 1, "底部说明里的问卷入口应当只有一个"
     chain = in_notice[0]
     assert _has(chain, "section", id="secSettings"), "底部说明漏到了设置页之外（会在所有页面底部显示）"
     assert _has(chain, "div", **{"class": "panel"}), "底部说明没有被包进面板"
+
+
+def test_feedback_is_only_the_survey_link():
+    """反馈只有一个动作：打开问卷。应用内反馈那套（本地日志 + 剪贴板）收不到别人的反馈，不许回潮。"""
+    p = _parse()
+    links = [c for c in p.chains if c[0]["tag"] == "a" and FEEDBACK_URL in (c[0].get("href") or "")]
+    assert len(links) == 2, f"应当只有页头和设置页说明两个问卷入口，实际 {len(links)}"
+    for chain in links:
+        assert chain[0].get("target") == "_blank", "问卷必须开在新标签页，不能把应用顶掉"
+        assert "noreferrer" in (chain[0].get("rel") or "")
+    html = HTML.read_text(encoding="utf-8")
+    main = MAIN.read_text(encoding="utf-8")
+    for dead in ("openFeedback", "mFeedback", "sendFeedback", "copyFeedback", "fbText", "/api/feedback"):
+        assert dead not in html, f"页面里不该再有 {dead}"
+        assert dead not in main, f"后端不该再有 {dead}"
