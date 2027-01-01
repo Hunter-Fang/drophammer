@@ -528,6 +528,19 @@ footer.foot{color:var(--ink-3);font-size:var(--fs-12);text-align:center;margin-t
 .trow .btn{margin-left:auto}
 .tfoot{display:flex;gap:var(--s-2);padding-top:var(--s-2);border-top:1px solid var(--line-2);flex-wrap:wrap}
 .chip.auto{background:var(--line-2);border-color:var(--line-2);color:var(--ink-3)}
+
+/* ---------- 新手三步引导 ---------- */
+.onboard{padding:var(--s-6)}
+.onboard h3{margin:0 0 var(--s-4);font-size:var(--fs-17);font-weight:700}
+.ob-steps{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:var(--s-3)}
+.ob-steps li{display:flex;align-items:center;gap:var(--s-3);padding:var(--s-3);border:1px solid var(--line);border-radius:var(--r-sm);background:var(--surface-2)}
+.ob-steps li.cur{border-color:var(--accent);background:var(--accent-soft)}
+.ob-steps li.done{opacity:.7}
+.ob-steps .n{flex:none;width:26px;height:26px;border-radius:50%;background:var(--ink);color:#fff;font-size:var(--fs-12);font-weight:700;display:grid;place-items:center}
+.ob-steps li.done .n{background:var(--ok)}
+.ob-steps b{font-size:var(--fs-13);font-weight:600}
+.ob-steps span{font-size:var(--fs-12);color:var(--ink-2);flex:1;min-width:0}
+.ob-steps .btn{flex:none}
 </style>
 </head>
 <body>
@@ -551,7 +564,6 @@ footer.foot{color:var(--ink-3);font-size:var(--fs-12);text-align:center;margin-t
     <nav class="nav" aria-label="主导航">
       <button id="tabWatches" class="active" aria-current="page" onclick="switchTab('watches')"><span data-icon="list"></span>追更<span class="count" id="navCountWatches"></span></button>
       <button id="tabDownloads" onclick="switchTab('downloads')"><span data-icon="download"></span>下载<span id="dlBadge" class="dl-badge hidden"></span></button>
-      <button id="tabRuns" onclick="switchTab('runs')"><span data-icon="history"></span>运行记录<span class="count" id="navCountRuns"></span></button>
       <button id="tabSettings" onclick="switchTab('settings')"><span data-icon="sliders"></span>设置<span class="ndot hidden" id="chgDot" aria-hidden="true"></span></button>
     </nav>
     <div class="top-right">
@@ -572,6 +584,7 @@ footer.foot{color:var(--ink-3);font-size:var(--fs-12);text-align:center;margin-t
       <div class="right"><button class="btn primary" id="addWatchBtn" onclick="openEditor(null)">添加追更</button></div>
     </div>
     <div id="restoreNotice"></div>
+    <div id="onboard" class="mb-3 hidden"></div>
     <div id="todayBox" class="mb-3"></div>
     <div id="subPanel" class="mb-3"></div>
     <div id="watchList"></div>
@@ -594,28 +607,38 @@ footer.foot{color:var(--ink-3);font-size:var(--fs-12);text-align:center;margin-t
     <div class="panel clip" id="dlList"></div>
   </section>
 
-  <section id="secRuns" class="hidden">
-    <div class="page-head">
-      <h2>处理记录</h2><span class="sub">每次检查与追更的完整过程</span>
-      <div class="right"><button class="btn" id="runsRefreshBtn" onclick="loadRuns()">刷新</button></div>
-    </div>
-    <div class="chart-grid mb-3">
-      <div class="panel chart-card"><div class="chart-head"><b>检查结果分布</b><span class="muted small">最近 200 次</span></div><div class="chart-box" id="chartRuns"></div></div>
-      <div class="panel chart-card"><div class="chart-head"><b>各剧已存集数</b><span class="muted small">网盘记录</span></div><div class="chart-box" id="chartSaved"></div></div>
-    </div>
-    <div id="runList" class="panel scroll-x"></div>
-  </section>
-
   <section id="secSettings" class="hidden">
     <div class="page-head"><h2>设置</h2><div class="right"><button class="btn" id="chgBtn" onclick="openChangelog()">更新日志<span class="pill ml-2" id="chgVer">v–</span></button></div></div>
     <div class="panel">
       <details class="set-fold" open>
-        <summary>追更<span class="fold-desc">根目录、检查节奏与筛选规则</span></summary>
+        <summary>常用<span class="fold-desc">两个目录、检查节奏与自动补齐</span></summary>
         <div class="set-body">
         <div class="g2">
           <div class="field"><label for="s-library-root">网盘里存片的根目录</label><input id="s-library-root" class="mono" placeholder="/自动追更"><div class="hint">新追更默认保存到 <span class="mono">根目录/片名 (年份)</span></div></div>
           <div class="field"><label for="s-interval">默认每隔多久检查一次更新（分钟）</label><input id="s-interval" type="number" min="10"></div>
         </div>
+        <div class="mt-3">
+        <div class="field">
+          <label for="s-dl-root">本地下载目录</label>
+          <div class="input-row">
+            <input id="s-dl-root" class="mono" placeholder="从应用已授权目录中选择">
+            <button class="btn" onclick="openFsPicker()">浏览</button>
+            <button class="btn" id="dlCheckBtn" onclick="checkDlRoot()">检测</button>
+          </div>
+          <div class="hint" id="dlRootHint">仅显示应用已授权目录。需先在 飞牛「应用中心 → 大锤追更 → 应用设置 → 授权目录」添加，再重启应用。</div>
+        </div>
+        </div>
+        <div class="mt-3">
+          <div class="tog-row"><div class="desc"><b>发现缺集时自动补齐</b><span>网盘或本地少了集数时自动补回来（每次都会记在首页「今天」里）；关：只在卡片上提示</span></div><button class="switch" id="s-auto-repair" role="switch" aria-checked="false" aria-label="发现缺集时自动补齐" onclick="toggleSwitch(this)"></button></div>
+          <div class="tog-row"><div class="desc"><b>存到网盘后自动下载到本地</b><span>开：新存进网盘的集自动加入下载队列；关：只在追更卡片手动点下载</span></div><button class="switch" id="s-dl-auto" role="switch" aria-checked="false" aria-label="转存成功后自动下载到本地" onclick="toggleSwitch(this)"></button></div>
+        </div>
+        </div>
+        </div>
+      </details>
+
+      <details class="set-fold">
+        <summary>进阶<span class="fold-desc">下载策略、筛选规则与文件名整理</span></summary>
+        <div class="set-body">
         <div class="g3 mt-3">
           <div class="field"><label for="s-search-pages">每次搜索翻几页</label><input id="s-search-pages" type="number" min="1" max="5"></div>
           <div class="field"><label for="s-scan-candidates">每次最多看几个来源</label><input id="s-scan-candidates" type="number" min="1" max="12"></div>
@@ -631,21 +654,8 @@ footer.foot{color:var(--ink-3);font-size:var(--fs-12);text-align:center;margin-t
           <div class="tog-row"><div class="desc"><b>存到网盘后整理文件名</b><span>把刚存进网盘的文件改成「剧名 (年份) S01E01.mkv」，和本地下载用同一套名字，媒体库也能认出来</span></div><button class="switch" id="s-rename" role="switch" aria-checked="false" aria-label="转存后统一命名" onclick="toggleSwitch(this)"></button></div>
           <div class="tog-row"><div class="desc"><b>新追更默认自动存到网盘</b><span>关：定时只检查有没有更新，等你手动点「追更」</span></div><button class="switch" id="s-auto-save" role="switch" aria-checked="false" aria-label="新追更默认开启自动转存" onclick="toggleSwitch(this)"></button></div>
         </div>
-        </div>
-      </details>
-
-      <details class="set-fold" open>
-        <summary>本地下载<span class="fold-desc">目录、同名处理、限速与时段</span></summary>
-        <div class="set-body">
-        <div class="field">
-          <label for="s-dl-root">本地下载目录</label>
-          <div class="input-row">
-            <input id="s-dl-root" class="mono" placeholder="从应用已授权目录中选择">
-            <button class="btn" onclick="openFsPicker()">浏览</button>
-            <button class="btn" id="dlCheckBtn" onclick="checkDlRoot()">检测</button>
-          </div>
-          <div class="hint" id="dlRootHint">仅显示应用已授权目录。需先在 飞牛「应用中心 → 大锤追更 → 应用设置 → 授权目录」添加，再重启应用。</div>
-        </div>
+        <div class="sec-t mt-4">下载策略</div>
+        
         <div class="g2 mt-3">
           <div class="field"><label for="s-dl-same">同名文件处理</label>
             <select id="s-dl-same">
@@ -674,28 +684,21 @@ footer.foot{color:var(--ink-3);font-size:var(--fs-12);text-align:center;margin-t
           <div class="field"><label for="s-dl-retries">网络重试次数</label><input id="s-dl-retries" type="number" min="0" max="20"><div class="hint">0 表示关闭重试</div></div>
           <div class="field"><label for="s-dl-retry-int">重试间隔（秒）</label><input id="s-dl-retry-int" type="number" min="1" max="600"></div>
         </div>
-        <div class="mt-4">
-          <div class="tog-row"><div class="desc"><b>存到网盘后自动下载到本地</b><span>开：新存进网盘的集自动加入下载队列；关：只在追更卡片手动点下载</span></div><button class="switch" id="s-dl-auto" role="switch" aria-checked="false" aria-label="转存成功后自动下载到本地" onclick="toggleSwitch(this)"></button></div>
-        </div>
         </div>
       </details>
 
       <details class="set-fold">
-        <summary>外观<span class="fold-desc">深浅色主题</span></summary>
+        <summary>专家<span class="fold-desc">外观、安全、数据与备份</span></summary>
         <div class="set-body">
-          <div class="field"><label for="s-theme">主题</label>
+        <div class="sec-t">外观</div>
+        <div class="field"><label for="s-theme">主题</label>
             <select id="s-theme" onchange="setTheme(this.value)">
               <option value="system">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option>
             </select>
             <div class="hint">深浅色会同步给图表；系统开启「减少动态效果」时界面动效会自动关闭。</div>
           </div>
-        </div>
-      </details>
-
-      <details class="set-fold">
-        <summary>安全<span class="fold-desc">访问密码、登录会话与跨站写保护</span></summary>
-        <div class="set-body">
-          <div class="notice" id="authInfo">所有业务接口都需要登录后才能访问。</div>
+        <div class="sec-t mt-4">安全</div>
+        <div class="notice" id="authInfo">所有业务接口都需要登录后才能访问。</div>
           <div class="g3 mt-3" id="pwFields">
             <div class="field"><label for="s-pw-current">当前密码</label><input id="s-pw-current" type="password" autocomplete="current-password"></div>
             <div class="field"><label for="s-pw-new">新密码（至少 8 位）</label><input id="s-pw-new" type="password" autocomplete="new-password"></div>
@@ -706,13 +709,8 @@ footer.foot{color:var(--ink-3);font-size:var(--fs-12);text-align:center;margin-t
             <button class="btn primary" id="pwBtn" onclick="changePassword()">修改访问密码</button>
           </div>
           <div class="tog-row mt-3"><div class="desc"><b>跨站写保护</b><span>拦截其它网站用浏览器直接发来的写操作（如「全部取消」「清空记录」）。带 JSON 体的写操作由浏览器的 CORS 预检兜底，不受此项影响。通过飞牛 APP 外网中继访问时如果仍被误拦，可以关掉。</span></div><button class="switch" id="s-csrf" role="switch" aria-checked="false" aria-label="跨站写保护" onclick="toggleSwitch(this)"></button></div>
-        </div>
-      </details>
-
-      <details class="set-fold">
-        <summary>数据与备份<span class="fold-desc">卸载重装、升级、换盘后接着用</span></summary>
-        <div class="set-body">
-          <div class="kv" id="backupStatus"></div>
+        <div class="sec-t mt-4">数据与备份</div>
+        <div class="kv" id="backupStatus"></div>
           <div class="hint mt-2" id="backupHint"></div>
           <div class="row-end mt-3">
             <button class="btn" onclick="exportBackup()">导出备份文件</button>
@@ -729,7 +727,6 @@ footer.foot{color:var(--ink-3);font-size:var(--fs-12);text-align:center;margin-t
           <div class="mt-3" id="snapshotList"></div>
         </div>
       </details>
-
       <div class="set-foot"><button class="btn primary" id="saveSettingsBtn" onclick="saveSettings()">保存设置</button></div>
     </div>
 
@@ -792,54 +789,58 @@ footer.foot{color:var(--ink-3);font-size:var(--fs-12);text-align:center;margin-t
         <div class="field"><label for="f-year">年份</label><input id="f-year" placeholder="2026"></div>
       </div>
       <div class="g2 mt-3">
-        <div class="field"><label for="f-keywords">关键词（逗号分隔）</label><input id="f-keywords" placeholder="新聊斋"></div>
         <div class="field"><label for="f-kind">类型</label>
           <select id="f-kind" onchange="onKindChange()"><option value="tv">剧集</option><option value="movie">电影</option><option value="anime">动漫</option></select>
         </div>
-      </div>
-      <div class="field mt-3">
-        <label for="f-target">夸克目标目录</label>
-        <div class="input-row">
-          <input id="f-target" class="mono" placeholder="/自动追更/新聊斋 (2026)">
-          <button class="btn" onclick="openPicker()">选择</button>
-        </div>
-        <div class="hint"><span id="targetAutoHint"></span></div>
-      </div>
-      <div class="g3 mt-3">
         <div class="field"><label for="f-season">季号</label><input id="f-season" type="number" min="1" max="50" value="1"></div>
-        <div class="field"><label for="f-pref">清晰度偏好</label>
-          <select id="f-pref"><option value="auto">自动（画质优先）</option><option value="4k">4K 优先</option><option value="1080p">1080P 优先</option></select>
-        </div>
-        <div class="field"><label for="f-maxcand">最多看几个来源</label><input id="f-maxcand" type="number" min="1" max="10" value="4"></div>
       </div>
       <div class="field mt-3">
         <label for="f-start">从第几集开始追（可选）</label>
         <div class="input-row">
           <input id="f-start" type="number" min="1" max="2000" placeholder="留空 = 从第 1 集开始">
         </div>
-        <div class="hint">填 N 表示第 1 ~ N-1 集不存也不下（等价于把它们标记为「已看」）；零散的已看标记不受影响。追更卡片上的「已看」可以随时改。</div>
+        <div class="hint">填 N 表示第 1 ~ N-1 集不存也不下；留空就是从第 1 集开始。</div>
       </div>
-      <div class="g3 mt-3">
-        <div class="field"><label for="f-maxsaves">单次最多存几集（0 不限）</label><input id="f-maxsaves" type="number" min="0" max="200" value="30"></div>
-        <div class="field"><label for="f-interval">每隔多久检查一次更新（分钟）</label><input id="f-interval" type="number" min="10" value="360"></div>
-        <div class="field"><label for="f-include">标题必须包含</label><input id="f-include" placeholder="4K,中字"></div>
+      <div class="field mt-3">
+        <label for="f-target">存到网盘的哪个目录</label>
+        <div class="input-row">
+          <input id="f-target" class="mono" placeholder="/自动追更/新聊斋 (2026)">
+          <button class="btn" onclick="openPicker()">选择</button>
+        </div>
+        <div class="hint"><span id="targetAutoHint"></span></div>
       </div>
-      <div class="field mt-3"><label for="f-exclude">标题排除词</label><input id="f-exclude" placeholder="预告,花絮,解说"></div>
-      <div class="mt-1">
-        <div class="tog-row"><div class="desc"><b>自动存到网盘</b><span>关：定时只检查有没有更新；开：发现新集自动存到网盘</span></div><button class="switch" id="f-autosave" role="switch" aria-checked="false" aria-label="自动转存" onclick="toggleSwitch(this)"></button></div>
-        <div class="tog-row"><div class="desc"><b>允许压缩包</b><span>把 .zip 等压缩包也算作可用的片源</span></div><button class="switch" id="f-archive" role="switch" aria-checked="false" aria-label="允许压缩包" onclick="toggleSwitch(this)"></button></div>
+      <div class="mt-2">
+        <div class="tog-row"><div class="desc"><b>自动存到网盘</b><span>关：定时只检查有没有更新；开：发现新集自动存到网盘</span></div><button class="switch" id="f-autosave" role="switch" aria-checked="false" aria-label="自动存到网盘" onclick="toggleSwitch(this)"></button></div>
         <div class="tog-row"><div class="desc"><b>启用</b><span>暂停后不再自动检查更新</span></div><button class="switch on" id="f-enabled" role="switch" aria-checked="true" aria-label="启用" onclick="toggleSwitch(this)"></button></div>
       </div>
+      <details class="fold mt-3">
+        <summary>更多设置（一般不用改）</summary>
+        <div class="mt-2">
+          <div class="field"><label for="f-keywords">关键词（逗号分隔）</label><input id="f-keywords" placeholder="新聊斋"></div>
+          <div class="g2 mt-3">
+            <div class="field"><label for="f-pref">清晰度偏好</label>
+              <select id="f-pref"><option value="auto">自动（画质优先）</option><option value="4k">4K 优先</option><option value="1080p">1080P 优先</option></select>
+            </div>
+            <div class="field"><label for="f-maxcand">最多看几个来源</label><input id="f-maxcand" type="number" min="1" max="10" value="4"></div>
+          </div>
+          <div class="g3 mt-3">
+            <div class="field"><label for="f-maxsaves">单次最多存几集（0 不限）</label><input id="f-maxsaves" type="number" min="0" max="200" value="30"></div>
+            <div class="field"><label for="f-interval">每隔多久检查一次更新（分钟）</label><input id="f-interval" type="number" min="10" value="360"></div>
+            <div class="field"><label for="f-include">标题必须包含</label><input id="f-include" placeholder="4K,中字"></div>
+          </div>
+          <div class="field mt-3"><label for="f-exclude">标题排除词</label><input id="f-exclude" placeholder="预告,花絮,解说"></div>
+          <div class="tog-row mt-2"><div class="desc"><b>允许压缩包</b><span>把 .zip 等压缩包也算作可用的片源</span></div><button class="switch" id="f-archive" role="switch" aria-checked="false" aria-label="允许压缩包" onclick="toggleSwitch(this)"></button></div>
+        </div>
+      </details>
+      <div class="notice err mt-3 hidden" id="editorErr"></div>
     </div>
     <div class="modal-foot">
-      <span id="editorErr" class="small err-text push"></span>
-      <button class="btn" onclick="closeModal('mEditor')">取消</button>
-      <button class="btn primary" id="saveWatchBtn" onclick="saveWatch()">保存</button>
+      <button class="btn" type="button" onclick="closeModal('mEditor')">取消</button>
+      <button class="btn primary" type="button" id="saveWatchBtn" onclick="saveWatch()">保存</button>
     </div>
   </div>
 </div>
 
-<!-- 删除追更（三选一） -->
 <div class="mask" id="mDelete" role="dialog" aria-modal="true" aria-labelledby="delTitle">
   <div class="modal">
     <div class="modal-head"><h3 id="delTitle">删除追更</h3><button class="x" type="button" aria-label="关闭弹窗" onclick="closeModal('mDelete')">×</button></div>
@@ -979,6 +980,13 @@ footer.foot{color:var(--ink-3);font-size:var(--fs-12);text-align:center;margin-t
   </div>
 </div>
 
+<div class="mask" id="mSub" role="dialog" aria-modal="true" aria-labelledby="subTitle">
+  <div class="modal">
+    <div class="modal-head"><h3 id="subTitle">豆瓣想看 · 管理</h3><button class="x" type="button" aria-label="关闭弹窗" onclick="closeModal('mSub')">×</button></div>
+    <div class="modal-body" id="subManageBody"></div>
+  </div>
+</div>
+
 <div class="mask" id="mWatchlist" role="dialog" aria-modal="true" aria-labelledby="wlTitle">
   <div class="modal wide">
     <div class="modal-head"><h3 id="wlTitle">我的片单</h3><button class="x" type="button" aria-label="关闭弹窗" onclick="closeModal('mWatchlist')">×</button></div>
@@ -1003,6 +1011,20 @@ footer.foot{color:var(--ink-3);font-size:var(--fs-12);text-align:center;margin-t
     </div>
     <div class="cmd-list" id="cmdList" role="listbox" aria-label="命令"></div>
     <div class="cmd-foot"><span>↑↓ 选择</span><span>↵ 执行</span><span>Esc 关闭</span></div>
+  </div>
+</div>
+
+<div class="mask" id="mRuns" role="dialog" aria-modal="true" aria-labelledby="runsTitle">
+  <div class="modal wide">
+    <div class="modal-head"><h3 id="runsTitle">处理记录</h3><button class="x" type="button" aria-label="关闭弹窗" onclick="closeModal('mRuns')">×</button></div>
+    <div class="modal-body">
+      <div class="chart-grid mb-3">
+        <div class="panel chart-card"><div class="chart-head"><b>检查结果分布</b><span class="muted small">最近 200 次</span></div><div class="chart-box" id="chartRuns"></div></div>
+        <div class="panel chart-card"><div class="chart-head"><b>各剧已存集数</b><span class="muted small">网盘记录</span></div><div class="chart-box" id="chartSaved"></div></div>
+      </div>
+      <div id="runList" class="panel scroll-x"></div>
+    </div>
+    <div class="modal-foot"><span class="muted small">每部剧的记录也可以在卡片上点「看详情」</span><button class="btn" type="button" id="runsRefreshBtn" onclick="loadRuns()">刷新</button></div>
   </div>
 </div>
 
@@ -1271,7 +1293,7 @@ async function api(path, opts){
     var msg = data && data.detail;
     if (Array.isArray(msg)) msg = msg.map(function(x){ return x.msg || JSON.stringify(x); }).join("; ");
     if (msg && typeof msg === "object") msg = JSON.stringify(msg);
-    var err = new Error(msg || (data && data.message) || ("请求失败 " + res.status));
+    var err = new Error(friendlyError(msg || (data && data.message) || ("请求失败 " + res.status)));
     err.status = res.status;
     // 会话失效：立刻回到登录界面（鉴权接口自身的 401 不算，那是密码错了）
     if (res.status === 401 && path.indexOf("/api/auth/") !== 0){ S.auth.configured = true; showAuthGate(); }
@@ -1358,6 +1380,27 @@ async function maybeLocalTip(){
   if (!ok) return;
   try { await api("/api/settings", { method: "PUT", body: { download_auto: true } }); toast("已开启：存到网盘后自动下载到本地", "ok"); await loadSettings(); }
   catch(e){ toast(e.message, "error"); }
+}
+/* ---------------- 异常文案：把研发语言翻译成「发生了什么 + 怎么办」 ---------------- */
+function friendlyError(msg){
+  var m = String(msg == null ? "" : msg);
+  if (!m) return "出了点问题";
+  var rules = [
+    [/NoneType|Traceback|object has no attribute|KeyError|IndexError|AttributeError|TypeError|ValueError/i,
+     "出了个程序问题，已记录（可以在「设置 → 数据与备份」导出诊断包发给我们）"],
+    [/429|Too Many Requests|限流|rate limit/i, "来源站暂时限流，稍后会自动重试"],
+    [/尚未绑定夸克|登录已失效|cookie/i, "夸克登录已失效，需要重新绑定"],
+    [/空间不足|No space|disk full/i, "空间不足，腾出空间后会自动继续"],
+    [/权限|Permission|EACCES|不可写/i, "没有权限写入这个目录"],
+    [/超时|timeout|timed out/i, "网络超时，稍后会自动重试"],
+    [/HTTP 404|已失效|失效/, "这个来源已经失效，会自动换下一个"],
+    [/连接|connection|网络/i, "网络不稳，稍后会自动重试"],
+    [/^巡检失败[:：]\s*/, "检查失败："]
+  ];
+  for (var i = 0; i < rules.length; i++){
+    if (rules[i][0].test(m)) return m.replace(rules[i][0], rules[i][1]);
+  }
+  return m;
 }
 function fmtTime(iso){
   if (!iso) return "";
@@ -1505,12 +1548,13 @@ async function refreshAll(){
   MASCOT.mountAll();
   await refreshStatus();
   await Promise.all([loadWatches(), loadSettings()]);
+  renderOnboard();
   loadSummary();
-  if (!$("secRuns").classList.contains("hidden")) loadRuns();
+  if (runsOpen()) loadRuns();
   if (!$("secDownloads").classList.contains("hidden")) loadDownloads(false);
 }
 function switchTab(name){
-  ["Watches", "Downloads", "Runs", "Settings"].forEach(function(k){
+  ["Watches", "Downloads", "Settings"].forEach(function(k){
     var on = k.toLowerCase() === name;
     $("tab" + k).classList.toggle("active", on);
     $("tab" + k).setAttribute("aria-selected", on ? "true" : "false");
@@ -1519,8 +1563,13 @@ function switchTab(name){
     $("sec" + k).classList.toggle("hidden", !on);
   });
   if (name === "downloads") loadDownloads(false);
-  if (name === "runs"){ loadRuns(); loadMetrics(); }
   if (name === "settings"){ loadSettings(); loadBackup(); }
+}
+function runsOpen(){ var m = $("mRuns"); return !!m && m.classList.contains("show"); }
+function openRuns(){
+  openModal("mRuns");
+  loadRuns();
+  loadMetrics().then(function(){ if (window.echarts){ renderRunsChart(); renderSavedChart(); } });
 }
 
 /* ---------------- 追更 ---------------- */
@@ -1611,7 +1660,7 @@ function renderWatches(){
     }
     var status = w.last_run_id
       ? '<div class="wstatus">' + (w.last_status ? statusPill(w.last_status) : "") +
-        '<span class="msg">' + esc(promise || msg) + '</span>' +
+        '<span class="msg">' + esc(promise || friendlyError(msg)) + '</span>' +
         '<span class="tm">' + fmtTime(w.last_run_at || w.last_run_time) + '</span>' +
         '<button type="button" class="btn sm ghost" onclick="showRun(' + Number(w.last_run_id) + ')">看详情</button></div>'
       : '<div class="wstatus"><span class="muted small">还没有检查过，点「追更」开始</span></div>';
@@ -1696,6 +1745,37 @@ function closeMenus(){
 document.addEventListener("click", closeMenus);
 window.addEventListener("resize", closeMenus);
 
+/* ---------------- 新手三步引导：没绑夸克之前，首页只留这一张卡 ---------------- */
+function renderOnboard(){
+  var box = $("onboard");
+  if (!box) return;
+  var a = (S.status && S.status.account) || {};
+  if (a.bound){
+    box.classList.add("hidden"); box.innerHTML = "";
+    showMain(true);
+    return;
+  }
+  var hasDir = !!((S.settings || {}).download_root || "").trim();
+  box.classList.remove("hidden");
+  box.innerHTML = '<div class="panel onboard">' + mascotHtml("idle") +
+    "<h3>三步开始追剧</h3>" +
+    '<ol class="ob-steps">' +
+      '<li class="cur"><span class="n">1</span><b>绑定夸克网盘</b><span>扫码或粘贴 Cookie，存片要用</span>' +
+        '<button class="btn primary" onclick="openBind()">扫码绑定</button></li>' +
+      '<li class="' + (hasDir ? "done" : "") + '"><span class="n">2</span><b>选好两个目录</b><span>网盘里存片的根目录 + NAS 上的下载目录</span>' +
+        (hasDir ? "" : '<button class="btn" onclick="switchTab(\'settings\')">去设置</button>') + "</li>" +
+      '<li><span class="n">3</span><b>搜一部剧，点「追起来」</b><span>输入豆瓣 ID 或片名，剩下的自动完成</span>' +
+        '<button class="btn" onclick="openEditor(null)">添加追更</button></li>' +
+    "</ol></div>";
+  MASCOT.mountAll(box);
+  showMain(false);
+}
+function showMain(on){
+  ["todayBox", "subPanel", "watchList"].forEach(function(id){
+    var el = $(id);
+    if (el) el.classList.toggle("hidden", !on);
+  });
+}
 /* ---------------- 首页「今天」摘要：不做推送通知，这是用户无感看到结果的唯一载体 ---------------- */
 async function loadSummary(){
   try { S.summary = await api("/api/summary"); } catch(e){ S.summary = null; }
@@ -1727,7 +1807,8 @@ function renderSummary(){
   var ver = CHANGELOG.current ? ("v" + CHANGELOG.current + " 更新了什么") : "更新日志";
   box.innerHTML = '<div class="panel today">' + rows.join("") +
     '<div class="tfoot"><button type="button" class="btn sm ghost" onclick="openChangelog()">' + esc(ver) + "</button>" +
-    '<button type="button" class="btn sm ghost" onclick="refreshReconcile()">检查一致性</button></div></div>';
+    '<button type="button" class="btn sm ghost" onclick="refreshReconcile()">检查一致性</button>' +
+    '<button type="button" class="btn sm ghost" onclick="openRuns()">处理记录</button></div></div>';
 }
 
 /* ---------------- 一键补齐（网盘缺 + 本地缺合并；已看的集不补） ---------------- */
@@ -1896,7 +1977,7 @@ async function pollRun(runId, mine){
   } finally { _polling[runId] = false; }
   await refreshStatus();
   await loadWatches();
-  if (!$("secRuns").classList.contains("hidden")) loadRuns();
+  if (runsOpen()) loadRuns();
   try {
     var fin = await api("/api/runs/" + runId);
     if (mine){
@@ -2021,7 +2102,7 @@ function renderDownloads(){
         '<div class="dl-sub">' + (t.watch_title ? ("《" + esc(t.watch_title) + "》 · ") : "") + '<span class="mono">' + esc(t.local_path || "") + "</span></div>" +
         '<div class="progress' + cls + '" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + (t.status === "done" ? 100 : pct.toFixed(0)) + '" aria-label="' + esc(t.file_name) + ' 下载进度"><div class="bar" style="width:' + (t.status === "done" ? 100 : pct) + '%"></div></div>' +
         '<div class="dl-line">' + line + "</div>" +
-        (t.error ? '<div class="dl-err">' + esc(t.error) + "</div>" : "") +
+        (t.error ? '<div class="dl-err">' + esc(friendlyError(t.error)) + "</div>" : "") +
       "</div>" +
       '<div class="dl-act">' + act + "</div>" +
     "</div>";
@@ -2088,7 +2169,6 @@ async function loadRuns(){
   try {
     var d = await api("/api/runs?limit=40");
     S.runs = d.runs || [];
-    if ($("navCountRuns")) $("navCountRuns").textContent = S.runs.length ? String(S.runs.length) : "";
     S.runsLoaded = true;
     if (!S.runs.length){ box.innerHTML = '<div class="empty">' + mascotHtml("idle") + '<h3>还没有运行记录</h3>' +
       '<p>在追更列表点「预览」或「追更」，这里会留下完整的过程记录</p></div>'; MASCOT.mountAll(box); return; }
@@ -2140,7 +2220,7 @@ function renderRun(r){
     '<span class="pill">' + (r.dry_run ? "先看看（不存）" : "实际存网盘") + '</span><span class="pill">' + (r.trigger === "schedule" ? "定时触发" : "手动触发") +
     '</span><span class="pill">' + fmtTime(r.started_at) + (r.finished_at ? " → " + fmtTime(r.finished_at) : "") + "</span></div>");
   h.push('<div class="notice lead mt-2"><b>' + esc(r.watch_title || "") + "</b>　" + esc(r.message || "") + "</div>");
-  (d.errors || []).forEach(function(e){ h.push('<div class="notice err mt-2">' + esc(e) + "</div>"); });
+  (d.errors || []).forEach(function(e){ h.push('<div class="notice err mt-2">' + esc(friendlyError(e)) + "</div>"); });
   if (d.search){
     h.push('<div class="sec-t">找来源</div><div class="kv">关键词 ' + esc((d.search.keywords || []).join(" / ")) +
       " · 抓取 " + (d.search.raw_count || 0) + " 条 · 过滤后 " + (d.search.filtered_count || 0) + " 条" +
@@ -2641,6 +2721,7 @@ async function loadSettings(){
     var win = parseWindow(s.download_window);
     $("s-dl-win-start").value = win.s; $("s-dl-win-end").value = win.e;
     sw("s-dl-auto", s.download_auto);
+  sw("s-auto-repair", s.auto_repair);
     sw("s-csrf", s.csrf_protect);
     $("dlRootHint").style.color = "";
     $("dlRootHint").textContent = "仅显示应用已授权目录。需先在 飞牛「应用中心 → 大锤追更 → 应用设置 → 授权目录」添加，再重启应用。";
@@ -2672,6 +2753,7 @@ async function saveSettings(){
     download_retry_interval: parseInt($("s-dl-retry-int").value || "15", 10),
     download_window: win,
     download_auto: isOn("s-dl-auto"),
+    auto_repair: isOn("s-auto-repair"),
     csrf_protect: isOn("s-csrf")
   };
   var btn = $("saveSettingsBtn");
@@ -2925,7 +3007,8 @@ async function saveWatched(){
 }
 
 /* ---------------- 豆瓣想看订阅 ---------------- */
-var WL_TABS = [["waiting", "待处理"], ["needs_review", "待确认"], ["baseline", "历史基线"], ["added", "已加入"], ["ignored", "已忽略"], ["watch_deleted", "追更已删除"]];
+var WL_TABS = [["waiting", "待处理"], ["added", "已加入"], ["other", "其他"]];
+var WL_OTHER = ["needs_review", "baseline", "ignored", "watch_deleted"];
 function subStatusLabel(st){
   return ({ waiting: "待处理", needs_review: "待确认", baseline: "历史基线", added: "已加入", ignored: "已忽略", watch_deleted: "追更已删除" })[st] || st;
 }
@@ -2949,26 +3032,33 @@ function renderSubPanel(){
     return;
   }
   var c = sub.counts || {};
-  var stats = [["待处理", c.waiting], ["待确认", c.needs_review], ["历史基线", c.baseline],
-               ["已加入", c.added], ["已忽略", c.ignored]]
-    .concat(c.watch_deleted ? [["追更已删除", c.watch_deleted]] : [])
-    .map(function(x){ return "<span>" + x[0] + " <b>" + (x[1] || 0) + "</b></span>"; }).join("");
+  var waiting = Number(c.waiting || 0);
+  // 面板只留一行：有什么、要不要处理；开关与间隔收进「管理」弹窗
   box.innerHTML = '<div class="panel sub"><div class="sub-head"><b>豆瓣想看</b>' +
     '<span class="pill">' + esc(sub.nickname || sub.user_id) + '</span>' +
+    (waiting ? '<span class="pill warn">待处理 ' + waiting + " 条</span>" : '<span class="muted small">没有待处理的</span>') +
     (sub.last_sync ? '<span class="muted small">上次同步 ' + fmtTime(new Date(sub.last_sync * 1000).toISOString()) + '</span>' : '') +
     '<span class="push"></span>' +
-    '<button class="btn sm" onclick="openWatchlist()">我的片单</button>' +
-    '<button class="btn sm" id="subSyncBtn" onclick="syncSubscription(' + Number(sub.id) + ')">立即同步</button>' +
-    '<button class="btn sm ghost" onclick="unbindSubscription(' + Number(sub.id) + ')">解除绑定</button></div>' +
-    '<div class="sub-meta">' + stats + '<span class="push"></span>' +
-    (sub.message ? '<span class="muted">' + esc(sub.message) + '</span>' : '') + '</div>' +
-    '<div class="sub-opt"><div class="desc"><b>新想看自动加入追更</b><span>关：只进片单，手动挑选</span></div>' +
-    '<button class="switch' + (sub.auto_add ? " on" : "") + '" role="switch" aria-checked="' + (sub.auto_add ? "true" : "false") + '" aria-label="新想看自动加入追更" onclick="toggleAutoAdd(' + Number(sub.id) + ', this)"></button></div>' +
-    '<div class="sub-opt"><label for="subInterval">自动同步间隔</label>' +
-    '<input id="subInterval" class="num" type="number" min="1" max="720" step="1" value="' + Number(sub.interval_hours || 1) + '" aria-label="自动同步间隔（小时）" onchange="saveInterval(' + Number(sub.id) + ', this.value)">' +
-    '<span class="muted small">小时</span><span class="push"></span>' +
-    (sub.next_sync_at ? '<span class="muted small">下次同步 ' + fmtTime(new Date(sub.next_sync_at * 1000).toISOString()) + '</span>' : '') + '</div></div>';
+    (waiting ? '<button class="btn sm primary" onclick="openWatchlist(\'waiting\')">处理</button>' : "") +
+    '<button class="btn sm" onclick="openSubManage()">管理</button></div>' +
+    (sub.message ? '<div class="sub-meta"><span class="muted">' + esc(sub.message) + '</span></div>' : "") +
+    '</div>';
 }
+function openSubManage(){
+  var sub = (S.subs || [])[0];
+  if (!sub) return;
+  $("subManageBody").innerHTML =
+    '<div class="tog-row"><div class="desc"><b>新想看自动加入追更</b><span>关：只进片单，手动挑选</span></div>' +
+    '<button class="switch' + (sub.auto_add ? " on" : "") + '" role="switch" aria-checked="' + (sub.auto_add ? "true" : "false") + '" aria-label="新想看自动加入追更" onclick="toggleAutoAdd(' + Number(sub.id) + ', this)"></button></div>' +
+    '<div class="tog-row"><div class="desc"><b>自动同步间隔</b><span>默认每 1 小时同步一次；' +
+    (sub.next_sync_at ? ("下次同步 " + fmtTime(new Date(sub.next_sync_at * 1000).toISOString())) : "") + '</span></div>' +
+    '<input id="subInterval" class="num" type="number" min="1" max="720" step="1" value="' + Number(sub.interval_hours || 1) + '" aria-label="自动同步间隔（小时）" onchange="saveInterval(' + Number(sub.id) + ', this.value)"><span class="muted small">小时</span></div>' +
+    '<div class="row-end mt-3"><button class="btn" onclick="closeModal(\'mSub\');openWatchlist()">我的片单</button>' +
+    '<button class="btn" id="subSyncBtn" onclick="syncSubscription(' + Number(sub.id) + ')">立即同步</button>' +
+    '<button class="btn ghost err-text" onclick="unbindSubscription(' + Number(sub.id) + ')">解除绑定</button></div>';
+  openModal("mSub");
+}
+
 async function bindSubscription(){
   var v = ($("subRaw").value || "").trim();
   if (!v){ toast("先粘贴豆瓣个人主页链接或 ID", "error"); return; }
@@ -2988,6 +3078,7 @@ async function syncSubscription(id){
     var r = await api("/api/subscriptions/" + id + "/sync", { method: "POST" });
     toast(r.message || "同步完成", "ok");
     await loadSubscriptions(); await loadWatches();
+    if ($("mSub").classList.contains("show")) openSubManage();
   } catch(e){ toast(e.message, "error"); }
   finally { if (btn){ btn.classList.remove("loading"); btn.disabled = false; } }
 }
@@ -3025,16 +3116,23 @@ async function loadWatchlist(){
   var body = $("wlBody");
   body.innerHTML = '<div class="muted loading-line" aria-busy="true">加载中…</div>';
   try {
-    var d = await api("/api/watchlist?status=" + encodeURIComponent(S.wlStatus));
+    // 「其他」是待确认 / 历史基线 / 已忽略 / 追更已删除的合集：一次取全量再在本地筛
+    var q = S.wlStatus === "other" ? "" : ("?status=" + encodeURIComponent(S.wlStatus));
+    var d = await api("/api/watchlist" + q);
     S.wlCounts = d.counts || {};
+    var tabCount = function(k){
+      if (k !== "other") return S.wlCounts[k] || 0;
+      return WL_OTHER.reduce(function(acc, st){ return acc + (S.wlCounts[st] || 0); }, 0);
+    };
     var tabs = WL_TABS.map(function(t){
-      var n = S.wlCounts[t[0]] || 0;
+      var n = tabCount(t[0]);
       return '<button type="button" class="chip' + (t[0] === S.wlStatus ? " on" : "") + '" aria-pressed="' + (t[0] === S.wlStatus ? "true" : "false") + '" onclick="openWatchlist(\'' + t[0] + '\')">' + t[1] + " " + n + "</button>";
     }).join("");
     $("wlTabs").innerHTML = tabs;
     var items = d.items || [];
+    if (S.wlStatus === "other") items = items.filter(function(it){ return WL_OTHER.indexOf(it.status) >= 0; });
     if (!items.length){
-      body.innerHTML = '<div class="empty">' + mascotHtml("idle") + '<h3>' + subStatusLabel(S.wlStatus) + '里还没有条目</h3>' +
+      body.innerHTML = '<div class="empty">' + mascotHtml("idle") + '<h3>' + (S.wlStatus === "other" ? "其他" : subStatusLabel(S.wlStatus)) + '里还没有条目</h3>' +
         '<p>在豆瓣点一下「想看」，同步后就会出现在这里</p></div>';
       MASCOT.mountAll(body);
     } else {
@@ -3058,7 +3156,7 @@ async function loadWatchlist(){
           '<div class="wl-act">' + acts + "</div></div>";
       }).join("");
     }
-    $("wlHint").textContent = "历史基线是绑定之前就标记的片单，默认不会自动建追更。";
+    $("wlHint").textContent = "「其他」里是绑定前标记的历史基线、待确认、已忽略和追更已删除的条目。";
     $("wlAddAll").classList.toggle("hidden", S.wlStatus !== "waiting" || !items.length);
   } catch(e){ body.innerHTML = '<div class="notice err">' + esc(e.message) + "</div>"; }
 }
@@ -3356,7 +3454,7 @@ function renderSavedChart(){
 function renderCharts(){
   if (!window.echarts) return;
   if (!$("secDownloads").classList.contains("hidden")){ renderSpeedChart(); renderDlStatusChart(); }
-  if (!$("secRuns").classList.contains("hidden")){ renderRunsChart(); renderSavedChart(); }
+  if (runsOpen()){ renderRunsChart(); renderSavedChart(); }
 }
 async function loadMetrics(){
   try { S.metrics = await api("/api/metrics"); } catch(e){ return; }
@@ -3385,7 +3483,7 @@ function initA11y(){
     if (e.shiftKey && document.activeElement === first){ e.preventDefault(); last.focus(); }
     else if (!e.shiftKey && document.activeElement === last){ e.preventDefault(); first.focus(); }
   });
-  var tabs = ["tabWatches", "tabDownloads", "tabRuns", "tabSettings"];
+  var tabs = ["tabWatches", "tabDownloads", "tabSettings"];
   tabs.forEach(function(id, i){
     var el = $(id);
     if (!el) return;

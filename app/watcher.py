@@ -178,8 +178,8 @@ class Watcher:
             detail["errors"].append(str(e))
             detail["errors"].append("这是程序缺陷，完整堆栈已写入运行详情与应用日志（导出诊断包可见）")
             detail["traceback"] = tb
-            db.finish_run(run_id, "error", f"巡检失败: {e}", detail)
-            db.touch_watch_result(watch_id, "error", f"巡检失败: {e}")
+            db.finish_run(run_id, "error", f"检查失败：{e}", detail)
+            db.touch_watch_result(watch_id, "error", f"检查失败：{e}")
             db.add_log("system", "error", f"追更巡检失败：{watch['title']}", f"{e}\n{tb[:1200]}")
         finally:
             self.active_run_id = None
@@ -266,7 +266,7 @@ class Watcher:
 
         if not all_items:
             detail["search"]["filtered_count"] = 0
-            return {"status": "empty", "message": "没有搜到候选资源（可尝试缩短关键词或换一个关键词）"}
+            return {"status": "empty", "message": "暂时没找到可用的来源（换个关键词，或者等更新后再试）"}
 
         # ---------- 2. 过滤 + 粗排
         exclude_words = _split_words(watch["exclude_words"]) or _split_words(settings.get("default_exclude_words", ""))
@@ -309,7 +309,7 @@ class Watcher:
                 return {"status": "empty",
                         "message": f"搜到 {len(all_items)} 条，但标题都不是《{watch['title']}》"
                                    "（同名短剧/无关剧集已被排除）"}
-            return {"status": "empty", "message": "候选都被过滤掉了（关键词/年份/排除词），检查一下追更设置"}
+            return {"status": "empty", "message": "找到的来源都被筛掉了（关键词 / 年份 / 排除词，可以到追更设置里放宽）"}
 
         ranked = sorted(
             filtered,
@@ -363,7 +363,7 @@ class Watcher:
             ))
 
         if not scanned:
-            return {"status": "empty", "message": "候选分享都读取失败或已失效"}
+            return {"status": "empty", "message": "找到的来源都已经失效，稍后会自动再找"}
 
         # ---------- 4. 读取目标目录现状
         existing = Existing()

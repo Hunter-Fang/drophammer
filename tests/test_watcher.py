@@ -196,7 +196,7 @@ def test_no_search_results(monkeypatch):
     w = make_watch()
     run = Watcher().run_watch(w["id"], dry_run=True)
     assert run["status"] == "empty"
-    assert "没有搜到" in run["message"]
+    assert "没找到" in run["message"]          # 面向用户的说法
 
 
 def test_year_filter_excludes_old_show(monkeypatch):
@@ -209,7 +209,7 @@ def test_year_filter_excludes_old_show(monkeypatch):
     w = make_watch(target_dir="/x")
     run = Watcher().run_watch(w["id"], dry_run=True)
     assert run["status"] == "empty"
-    assert "过滤" in run["message"]
+    assert "筛掉" in run["message"]            # 面向用户的说法
 
 
 def test_same_word_short_drama_is_never_scanned(monkeypatch):
