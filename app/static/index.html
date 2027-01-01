@@ -617,7 +617,7 @@ footer.foot{color:var(--ink-3);font-size:var(--fs-12);text-align:center;margin-t
           <div class="field"><label for="s-library-root">网盘里存片的根目录</label><input id="s-library-root" class="mono" placeholder="/自动追更"><div class="hint">新追更默认保存到 <span class="mono">根目录/片名 (年份)</span></div></div>
           <div class="field"><label for="s-interval">默认每隔多久检查一次更新（分钟）</label><input id="s-interval" type="number" min="10"></div>
         </div>
-        <div class="mt-3">
+        <div class="g2 mt-3">
         <div class="field">
           <label for="s-dl-root">本地下载目录</label>
           <div class="input-row">
@@ -626,6 +626,11 @@ footer.foot{color:var(--ink-3);font-size:var(--fs-12);text-align:center;margin-t
             <button class="btn" id="dlCheckBtn" onclick="checkDlRoot()">检测</button>
           </div>
           <div class="hint" id="dlRootHint">仅显示应用已授权目录。需先在 飞牛「应用中心 → 大锤追更 → 应用设置 → 授权目录」添加，再重启应用。</div>
+        </div>
+        <div class="field">
+          <label for="s-quality">默认画质偏好</label>
+          <select id="s-quality"><option value="4k">4K 优先</option><option value="1080p">1080P 优先</option></select>
+          <div class="hint">新存进网盘的集优先挑这个画质，找不到再退而求其次。对所有追更生效。</div>
         </div>
         </div>
         <div class="mt-3">
@@ -818,12 +823,8 @@ footer.foot{color:var(--ink-3);font-size:var(--fs-12);text-align:center;margin-t
         <summary>更多设置（一般不用改）</summary>
         <div class="mt-2">
           <div class="field"><label for="f-keywords">关键词（逗号分隔）</label><input id="f-keywords" placeholder="新聊斋"></div>
-          <div class="g2 mt-3">
-            <div class="field"><label for="f-pref">清晰度偏好</label>
-              <select id="f-pref"><option value="auto">自动（画质优先）</option><option value="4k">4K 优先</option><option value="1080p">1080P 优先</option></select>
-            </div>
-            <div class="field"><label for="f-maxcand">最多看几个来源</label><input id="f-maxcand" type="number" min="1" max="10" value="4"></div>
-          </div>
+          <div class="field mt-3"><label for="f-maxcand">最多看几个来源</label><input id="f-maxcand" type="number" min="1" max="10" value="4">
+            <div class="hint">画质偏好在「设置 → 常用」里统一设置（默认 4K 优先）。</div></div>
           <div class="g3 mt-3">
             <div class="field"><label for="f-maxsaves">单次最多存几集（0 不限）</label><input id="f-maxsaves" type="number" min="0" max="200" value="30"></div>
             <div class="field"><label for="f-interval">每隔多久检查一次更新（分钟）</label><input id="f-interval" type="number" min="10" value="360"></div>
@@ -2484,7 +2485,6 @@ function openEditor(id){
   $("f-kind").value = w ? (w.kind || "tv") : "tv";
   $("f-keywords").value = w ? (w.keywords || "") : "";
   $("f-target").value = w ? (w.target_dir || "") : "";
-  $("f-pref").value = w ? (w.quality_pref || "auto") : "auto";
   $("f-maxcand").value = w ? w.max_candidates : (st.default_max_candidates || 4);
   $("f-maxsaves").value = w ? w.max_saves_per_run : (st.default_max_saves || 30);
   $("f-interval").value = w ? w.interval_minutes : (st.default_interval_minutes || 360);
@@ -2530,7 +2530,7 @@ async function saveWatch(){
     aliases: $("f-aliases").value.trim(),
     expected_episodes: parseInt($("f-episodes").value || "0", 10) || 0,
     duration_minutes: parseInt($("f-duration").value || "0", 10) || 0,
-    quality_pref: $("f-pref").value, max_candidates: parseInt($("f-maxcand").value || "4", 10),
+    max_candidates: parseInt($("f-maxcand").value || "4", 10),
     max_saves_per_run: parseInt($("f-maxsaves").value || "30", 10),
     interval_minutes: parseInt($("f-interval").value || "360", 10),
     include_words: $("f-include").value.trim(), exclude_words: $("f-exclude").value.trim(),
@@ -2787,6 +2787,7 @@ async function loadSettings(){
     $("s-dl-win-start").value = win.s; $("s-dl-win-end").value = win.e;
     sw("s-dl-auto", s.download_auto);
   sw("s-auto-repair", s.auto_repair);
+  if ($("s-quality")) $("s-quality").value = (s.quality_pref === "1080p") ? "1080p" : "4k";
     sw("s-csrf", s.csrf_protect);
     $("dlRootHint").style.color = "";
     $("dlRootHint").textContent = "仅显示应用已授权目录。需先在 飞牛「应用中心 → 大锤追更 → 应用设置 → 授权目录」添加，再重启应用。";
@@ -2819,6 +2820,7 @@ async function saveSettings(){
     download_window: win,
     download_auto: isOn("s-dl-auto"),
     auto_repair: isOn("s-auto-repair"),
+    quality_pref: ($("s-quality") && $("s-quality").value === "1080p") ? "1080p" : "4k",
     csrf_protect: isOn("s-csrf")
   };
   var btn = $("saveSettingsBtn");

@@ -102,6 +102,18 @@ def _norm(s: str) -> str:
     return re.sub(r"\s+", "", (s or "").lower())
 
 
+def quality_pref_of(watch: dict, settings: dict) -> str:
+    """这次按什么画质挑：追更里显式设过（4k / 1080p）就尊重它，否则跟随全局设置。
+
+    老数据里的 "auto" 等同于「没设过」，所以现在会跟随全局（默认 4K 优先）。
+    """
+    v = str(watch.get("quality_pref") or "").strip().lower()
+    if v in ("4k", "1080p"):
+        return v
+    g = str(settings.get("quality_pref") or "").strip().lower()
+    return g if g in ("4k", "1080p") else "auto"
+
+
 def summarize_message(plan_dict: dict, executed: bool, saved_count: int, save_errors: int) -> str:
     existing_n = len(plan_dict.get("existing_units") or [])
     available_n = len(plan_dict.get("available_units") or [])
@@ -486,7 +498,7 @@ class Watcher:
         plan = build_plan(
             kind=plan_kind,
             default_season=int(watch["season"] or 1),
-            pref=watch["quality_pref"] or "auto",
+            pref=quality_pref_of(watch, settings),
             allow_archive=bool(watch["allow_archive"]),
             candidates=scanned,
             existing=existing,

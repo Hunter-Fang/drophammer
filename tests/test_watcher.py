@@ -447,3 +447,17 @@ def test_unexpected_error_keeps_traceback_in_run_detail(patched, monkeypatch):
     assert any("程序缺陷" in x for x in d["errors"])
     rows = [r for r in db.list_logs(limit=20) if "巡检失败" in r["title"]]
     assert rows and "NoneType" in rows[0]["detail"]
+
+
+def test_quality_pref_follows_global_unless_watch_overrides():
+    """画质偏好：追更里显式设过就尊重它，否则跟随全局设置（默认 4K 优先）。"""
+    from app.watcher import quality_pref_of
+    assert quality_pref_of({"quality_pref": "auto"}, {"quality_pref": "4k"}) == "4k"      # 老数据 auto = 没设过
+    assert quality_pref_of({"quality_pref": ""}, {"quality_pref": "1080p"}) == "1080p"
+    assert quality_pref_of({"quality_pref": "1080p"}, {"quality_pref": "4k"}) == "1080p"  # 显式设置不被覆盖
+    assert quality_pref_of({"quality_pref": "auto"}, {}) == "auto"                        # 全局也没配时兜底
+
+
+def test_default_quality_pref_is_4k():
+    from app import config
+    assert config.DEFAULT_SETTINGS["quality_pref"] == "4k"
