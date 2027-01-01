@@ -1256,7 +1256,7 @@ function toast(msg, type){
   setTimeout(function(){ el.remove(); }, 4600);
 }
 /* ---------------- 更新日志：每个版本加了什么、采纳了哪些反馈 ---------------- */
-var CHANGELOG = { versions: [], current: "", loaded: false };
+var CHANGELOG = { versions: [], current: "", loaded: false, showAll: false };
 var LOCAL_TIP_TEXT = "网盘里的内容可能因平台规则被清理，改文件名也不一定保得住。\n\n所以建议开启「存到网盘后自动下载到本地」：新存进网盘的集会自动下载到 NAS，分片与断点续传都由程序处理，重要内容留在你自己的硬盘上。\n\n我们只帮你管理你有权保存的内容，不内置、不提供任何影视资源。";
 function seenVersion(){ try { return localStorage.getItem("dh_seen_version") || ""; } catch(e){ return ""; } }
 function markChangelogDot(){
@@ -1274,13 +1274,24 @@ async function loadChangelog(){
   return CHANGELOG;
 }
 function renderChangelog(){
-  var h = [], fbs = [];
-  CHANGELOG.versions.forEach(function(v){ (v.feedback || []).forEach(function(f){ fbs.push({ v: v.version, q: f.quote, how: f.how, from: f.from }); }); });
+  var h = [], fbs = [], seenQ = {};
+  CHANGELOG.versions.forEach(function(v){
+    (v.feedback || []).forEach(function(f){
+      if (seenQ[f.quote]) return;               // 同一句反馈只算一次（归最新那个版本）
+      seenQ[f.quote] = true;
+      fbs.push({ v: v.version, q: f.quote, how: f.how, from: f.from });
+    });
+  });
   if (fbs.length){
+    var showN = CHANGELOG.showAll ? fbs.length : Math.min(3, fbs.length);
     h.push('<div class="chg-sum"><b>你的反馈，我们这样改了</b><span class="muted small">共 ' + fbs.length + ' 条</span></div>');
-    h.push('<div class="chg-fblist">' + fbs.slice(0, 6).map(function(f){
-      return '<div class="chg-fb"><div class="q">「' + esc(f.q) + '」</div><div class="a">' + esc(f.how) + '</div><div class="m">' + esc(f.from || "用户反馈") + ' · v' + esc(f.v) + '</div></div>';
+    h.push('<div class="chg-fblist">' + fbs.slice(0, showN).map(function(f){
+      return '<div class="chg-fb"><div class="q">' + esc(f.q) + '</div><div class="a">' + esc(f.how) + '</div><div class="m">' + esc(f.from || "用户反馈") + ' · v' + esc(f.v) + '</div></div>';
     }).join("") + "</div>");
+    if (fbs.length > 3){
+      h.push('<button type="button" class="btn sm ghost" onclick="CHANGELOG.showAll=!CHANGELOG.showAll;renderChangelog()">' +
+        (CHANGELOG.showAll ? "收起" : ("查看全部 " + fbs.length + " 条")) + "</button>");
+    }
   }
   CHANGELOG.versions.forEach(function(v, i){
     h.push('<div class="chg-ver"><div class="chg-head"><b>v' + esc(v.version) + '</b><span class="muted small">' + esc(v.date || "") + '</span>' + (i === 0 ? '<span class="pill ok">当前版本</span>' : "") + "</div>");
@@ -1292,7 +1303,7 @@ function renderChangelog(){
     });
     if ((v.feedback || []).length){
       h.push('<div class="chg-block"><span class="chg-tag feedback">采纳反馈</span><ul>' + v.feedback.map(function(f){
-        return '<li><span class="chg-q">「' + esc(f.quote) + '」</span><span class="chg-how">' + esc(f.how) + "</span></li>";
+        return '<li><span class="chg-q">' + esc(f.quote) + '</span><span class="chg-how">' + esc(f.how) + "</span></li>";
       }).join("") + "</ul></div>");
     }
     h.push("</div>");
