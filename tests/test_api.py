@@ -339,3 +339,20 @@ def test_repair_local_requeues_missing_files_once(tmp_path):
 
     r2 = client.post(f"/api/watches/{w['id']}/repair", json={"local": True}).json()
     assert r2["requeued"] == 0          # 幂等：已经排队的不再重复入队
+
+
+def test_marking_watched_cancels_queued_downloads_and_blocks_retry(tmp_path):
+    """标记「已看」后：排队中的对应下载被取消，重试也被拦住（用户反馈「已看没作用」）。"""
+    db.update_settings({"download_root": str(tmp_path), "library_root": "/自动追更"})
+    w = client.post("/api/watches", json=WATCH).json()
+    ids = []
+    for n in (1, 2):
+        row, _ = db.upsert_download(int(w["id"]), f"S01E{n:02d}", f"S01E{n:02d}.mkv", "fid", 100,
+                                    str(tmp_path / f"S01E{n:02d}.mkv"))
+        db.update_download(int(row["id"]), status="queued")
+        ids.append(int(row["id"]))
+    r = client.put(f"/api/watches/{w['id']}", json={"skip_units": "1-2"}).json()
+    assert r["dropped"] == 2
+    assert all(db.get_download(i)["status"] == "canceled" for i in ids)
+    res = client.post(f"/api/downloads/{ids[0]}/retry")
+    assert res.status_code == 400 and "已看" in res.json()["detail"]

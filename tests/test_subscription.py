@@ -161,7 +161,8 @@ def test_item_marked_today_is_new_even_on_first_sync(fake_douban):
 
 def test_resync_promotes_baseline_rows_marked_after_baseline(fake_douban):
     """旧版本把首次同步全判成基线；升级后重新同步时，标记日期不早于基线的行要升级为待处理。"""
-    fake_douban["items"] = [_item(1, "被误判的", "2026-12-30")]
+    # 标记日期用「今天」：基线日期就是首次同步当天，写死日期的话跨天就会失效
+    fake_douban["items"] = [_item(1, "被误判的", date.today().isoformat())]
     sub = subscription.create_subscription("ahbei")
     subscription.sync(int(sub["id"]))
     # 手工把它压回基线，模拟旧版本留下的状态

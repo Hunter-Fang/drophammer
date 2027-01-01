@@ -858,7 +858,11 @@ def watch_update(watch_id: int, body: WatchPatch):
     data = _validate_watch_payload(patch)
     w = db.update_watch(watch_id, data)
     subscription.relink_orphans()          # 改了豆瓣 ID 也要重新对齐片单
-    return _decorate_watch(w)  # type: ignore[arg-type]
+    out = _decorate_watch(w)  # type: ignore[arg-type]
+    if "skip_units" in data:
+        # 标记「已看」后，队列里已有的对应任务要取消，不然用户看到「已看没作用」
+        out["dropped"] = downloader.drop_skipped(watch_id)
+    return out
 
 
 def _delete_quark_dir(w: dict, notes: list[str]) -> bool:
@@ -1305,6 +1309,9 @@ def downloads_clear():
 
 @app.post("/api/downloads/{dl_id}/retry")
 def downloads_retry(dl_id: int):
+    cur = db.get_download(dl_id)
+    if cur and downloader.is_skipped(int(cur["watch_id"]), dl_id):
+        raise HTTPException(400, "这一集已标记为「已看」，取消标记后才能重试")
     row = downloader.retry(dl_id)
     if not row:
         raise HTTPException(400, "只有失败或已取消的任务可以重试")

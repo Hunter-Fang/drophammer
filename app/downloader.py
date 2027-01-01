@@ -33,7 +33,8 @@ from typing import Callable
 import httpx
 
 from . import config, db, quark
-from .episode import canonical_file_name, is_archive, is_video, media_unit, parse_media, parse_skip_text
+from .episode import (basename, canonical_file_name, is_archive, is_video, media_unit, parse_media,
+                      parse_skip_text)
 from .quark import DOWNLOAD_HEADERS, QuarkApiError, QuarkClient, normalize_dir
 
 log = logging.getLogger(config.APP_SLUG)
@@ -138,6 +139,51 @@ def roots_info() -> list[dict]:
             "is_current": os.path.realpath(r) == os.path.realpath(cur) if cur else False,
         })
     return items
+
+
+def _resolve_unit(unit: str, aliases: dict[str, str]) -> str:
+    seen: set[str] = set()
+    while unit in aliases and unit not in seen:
+        seen.add(unit)
+        unit = aliases[unit]
+    return unit
+
+
+def skip_units_of(watch: dict) -> set[str]:
+    """这条追更标记了「已看」的单元集合。"""
+    return set(parse_skip_text(watch.get("skip_units") or "", int(watch.get("season") or 1)))
+
+
+def unit_resolver(watch: dict):
+    """把「云端 / 记录里的文件名」映射成单元，返回 resolve(name) -> 单元。
+
+    只靠 parse_media 不够：云盘里的文件可能命名解析不出集号（01.mp4、纯日期、
+    分享原名），以前这样就会绕过「已看」把整部剧全下回来。所以这里按三步认：
+    ① 解析文件名 → ② 别名归一（学到的日期↔集号对应关系）→ ③ 转存记录里的原名 / 统一命名后的规范名。
+    """
+    watch_id = int(watch["id"])
+    season = int(watch.get("season") or 1)
+    kind = "movie" if watch.get("kind") == "movie" else "tv"
+    aliases = db.list_aliases(watch_id)
+    title = str(watch.get("title") or "")
+    year = str(watch.get("year") or "")
+    by_name: dict[str, str] = {}
+    for row in db.list_saved_items(watch_id):
+        unit = _resolve_unit(str(row.get("unit") or ""), aliases)
+        if not unit:
+            continue
+        orig = str(row.get("file_name") or "")
+        for name in {orig, canonical_file_name(title, year, unit, orig or "x.mkv")}:
+            if name:
+                by_name[name] = unit
+
+    def resolve(name: str) -> str:
+        unit = media_unit(kind, parse_media(name, season))
+        if unit:
+            return _resolve_unit(unit, aliases)
+        return by_name.get(name) or by_name.get(basename(name)) or ""
+
+    return resolve
 
 
 def check_path(path: str) -> dict:
@@ -986,16 +1032,19 @@ class Downloader:
         # 已有任务按「夸克原文件名」记住它的本地路径：升级后不因为改了命名规则就重下一遍
         known = {r["file_name"]: r for r in db.list_downloads(watch_id=watch_id, limit=2000)}
         used_paths: set[str] = set()
-        skip_units = set(parse_skip_text(watch.get("skip_units") or "", season))
+        skip_units = skip_units_of(watch)
+        resolve_unit = unit_resolver(watch)
+        skipped_watched = 0
+        dropped = self.drop_skipped(watch_id) if skip_units else 0
         for it in items:
             name = str(it.get("file_name") or "")
             size = int(it.get("size") or 0)
             if not name or not (is_video(name) or is_archive(name)):
                 continue
             total += 1
-            mi = parse_media(name, season)
-            unit = media_unit(unit_kind, mi) or ""
+            unit = resolve_unit(name) or ""
             if unit and unit in skip_units:
+                skipped_watched += 1
                 continue                      # 用户标记「已看」的集：不再下载
             prev = known.get(name)
             if prev and prev.get("local_path"):
@@ -1034,15 +1083,62 @@ class Downloader:
             if created and row:
                 self.enqueue(row["id"])
                 enqueued += 1
-        return {"enqueued": enqueued, "skipped": skipped, "total": total, "local_dir": local_dir}
+        return {"enqueued": enqueued, "skipped": skipped, "total": total, "local_dir": local_dir,
+                "skipped_watched": skipped_watched, "dropped": dropped}
+
+    def drop_skipped(self, watch_id: int) -> int:
+        """标记「已看」后，把已经排队 / 正在下载的对应集取消掉。
+
+        以前标记完再点「下载」，队列里已有的任务照跑不误，看起来就是「已看没作用」。
+        """
+        watch = db.get_watch(watch_id)
+        if not watch:
+            return 0
+        skip = skip_units_of(watch)
+        if not skip:
+            return 0
+        aliases = db.list_aliases(watch_id)
+        resolve = unit_resolver(watch)
+        n = 0
+        for r in db.list_downloads(watch_id=watch_id, limit=2000):
+            if r["status"] not in ("queued", "downloading"):
+                continue
+            unit = _resolve_unit(str(r.get("unit") or ""), aliases) or resolve(str(r.get("file_name") or ""))
+            if unit and unit in skip and self.cancel(int(r["id"])):
+                db.update_download(int(r["id"]), error="已标记为已看，已自动取消")
+                n += 1
+        if n:
+            db.add_log("download", "info", "已按「已看」取消下载", f"追更 #{watch_id} · {n} 个")
+        return n
+
+    def is_skipped(self, watch_id: int, dl_id: int) -> bool:
+        """这条下载任务对应的集是不是已经标记为「已看」。"""
+        watch = db.get_watch(watch_id)
+        row = db.get_download(dl_id)
+        if not watch or not row:
+            return False
+        skip = skip_units_of(watch)
+        if not skip:
+            return False
+        unit = _resolve_unit(str(row.get("unit") or ""), db.list_aliases(watch_id)) \
+            or unit_resolver(watch)(str(row.get("file_name") or ""))
+        return bool(unit and unit in skip)
 
     def requeue_missing(self, watch_id: int) -> int:
         """把「记录已完成、但本地文件已经不在」的下载重新排队（对账的一键修复）。"""
+        watch = db.get_watch(watch_id) or {}
+        skip = skip_units_of(watch)
+        aliases = db.list_aliases(watch_id)
+        resolve = unit_resolver(watch) if skip else None
         n = 0
         for r in db.list_downloads(watch_id=watch_id, limit=2000):
             path = str(r["local_path"] or "")
             if r["status"] not in ("done", "canceled", "failed") or not path or os.path.exists(path):
                 continue
+            if skip:
+                unit = _resolve_unit(str(r.get("unit") or ""), aliases) or resolve(str(r.get("file_name") or ""))
+                if unit and unit in skip:
+                    continue                      # 已看的集不重下
             db.update_download(int(r["id"]), status="queued", downloaded=0, speed=0, error="",
                                started_at="", finished_at="")
             self.enqueue(int(r["id"]))

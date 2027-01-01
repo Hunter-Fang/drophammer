@@ -432,3 +432,93 @@ def test_meta_is_valid_json(tmp_path):
     payload = json.loads(meta.read_text(encoding="utf-8"))
     assert payload["total"] == 100 and payload["identity"] == "fid:100"
     assert payload["segments"] == [[0, 99, 50]]
+
+
+# ------------------------------------------------------------------ 「已看」在下载里必须生效
+
+class _FakeQuark:
+    """sync_watch 只用到 resolve_dir / list_dir。"""
+    files: list[str] = []
+
+    def __init__(self, cookie=""):
+        self.cookie = cookie
+
+    def resolve_dir(self, path):
+        return "fid-target"
+
+    def list_dir(self, pdir_fid="0", max_pages=30):
+        return [{"file_name": n, "fid": "fid-" + n, "dir": False, "size": 100}
+                for n in _FakeQuark.files]
+
+
+def _watch_with_skip(tmp_path, monkeypatch, skip="1-5", files=None):
+    monkeypatch.setenv("DROPHAMMER_LOCAL_ROOTS", str(tmp_path))
+    monkeypatch.setattr(dl, "QuarkClient", _FakeQuark)
+    db.update_settings({"download_root": str(tmp_path), "library_root": "/自动追更"})
+    db.save_account("cookie", "测试号", "u-1")
+    w = db.create_watch({"title": "新聊斋", "year": "2026", "kind": "tv", "season": 1,
+                         "keywords": "新聊斋", "target_dir": "/自动追更/新聊斋 (2026)",
+                         "skip_units": skip})
+    _FakeQuark.files = files if files is not None else [f"{n:02d}.mp4" for n in range(1, 9)]
+    # 转存记录：云端这些文件当初就是我们存的，认不出集号也能靠记录认回来
+    for n in range(1, 9):
+        db.upsert_saved_item(int(w["id"]), f"S01E{n:02d}", 1, n, f"{n:02d}.mp4",
+                             "https://pan.quark.cn/s/x", "新聊斋 4K", 2160, 100)
+    return w
+
+
+def test_skipped_units_are_not_downloaded_when_names_are_unparsable(tmp_path, monkeypatch):
+    """用户反馈：加了「已看」没作用，点「下载」还是下载全部。
+
+    云端文件名是 01.mp4 这种解析不出集号的写法时，以前会绕过「已看」；
+    现在靠转存记录认出单元，1~5 集不下载。
+    """
+    w = _watch_with_skip(tmp_path, monkeypatch)
+    res = dl.downloader.sync_watch(int(w["id"]))
+    assert res["skipped_watched"] == 5, res
+    assert res["enqueued"] == 3, res
+    units = {r["unit"] for r in db.list_downloads(watch_id=int(w["id"]), limit=50)}
+    assert units == {"S01E06", "S01E07", "S01E08"}
+
+
+def test_skipped_units_are_not_downloaded_when_names_are_parsed(tmp_path, monkeypatch):
+    """正常命名（S01E01.mkv）也照样跳过。"""
+    w = _watch_with_skip(tmp_path, monkeypatch,
+                         files=[f"S01E{n:02d}.mkv" for n in range(1, 9)])
+    res = dl.downloader.sync_watch(int(w["id"]))
+    assert res["skipped_watched"] == 5
+    assert res["enqueued"] == 3
+
+
+def test_drop_skipped_cancels_already_queued_downloads(tmp_path, monkeypatch):
+    """标记「已看」之前就已经排队的任务要被取消，不然看起来就是「已看没作用」。"""
+    w = _watch_with_skip(tmp_path, monkeypatch, skip="")
+    dl.downloader.sync_watch(int(w["id"]))            # 先把 1~8 全部排队
+    assert len([r for r in db.list_downloads(watch_id=int(w["id"]), limit=50)
+                if r["status"] == "queued"]) == 8
+    db.update_watch(int(w["id"]), {"skip_units": "1-5"})
+    n = dl.downloader.drop_skipped(int(w["id"]))
+    assert n == 5
+    rows = db.list_downloads(watch_id=int(w["id"]), limit=50)
+    assert len([r for r in rows if r["status"] == "queued"]) == 3
+    assert len([r for r in rows if r["status"] == "canceled"]) == 5
+
+
+def test_is_skipped_flags_downloads_of_watched_units(tmp_path, monkeypatch):
+    w = _watch_with_skip(tmp_path, monkeypatch, skip="")
+    dl.downloader.sync_watch(int(w["id"]))
+    db.update_watch(int(w["id"]), {"skip_units": "1-3"})
+    rows = {r["unit"]: int(r["id"]) for r in db.list_downloads(watch_id=int(w["id"]), limit=50)}
+    assert dl.downloader.is_skipped(int(w["id"]), rows["S01E01"]) is True
+    assert dl.downloader.is_skipped(int(w["id"]), rows["S01E08"]) is False
+
+
+def test_requeue_missing_never_requeues_watched_units(tmp_path, monkeypatch):
+    """「重下缺失」也不能把已看的集重新下回来。"""
+    w = _watch_with_skip(tmp_path, monkeypatch, skip="1-5")
+    for n in range(1, 9):                              # 记录全部 done，但文件都不在
+        row, _ = db.upsert_download(int(w["id"]), f"S01E{n:02d}", f"{n:02d}.mp4", "fid",
+                                    100, str(tmp_path / f"{n:02d}.mp4"))
+        db.update_download(int(row["id"]), status="done", downloaded=100)
+    n = dl.downloader.requeue_missing(int(w["id"]))
+    assert n == 3

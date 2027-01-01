@@ -1834,7 +1834,10 @@ async function downloadWatch(id){
   try {
     var r = await api("/api/watches/" + id + "/download", { method: "POST" });
     if (r.message){ toast(r.message); return; }
-    toast("已加入下载队列 " + r.enqueued + " 个（本地已有 " + r.skipped + " 个，共 " + r.total + " 个）", r.enqueued ? "ok" : "");
+    var extra = "";
+    if (r.skipped_watched) extra += "，已看跳过 " + r.skipped_watched + " 集";
+    if (r.dropped) extra += "，已按已看取消 " + r.dropped + " 个排队任务";
+    toast("已加入下载队列 " + r.enqueued + " 个（本地已有 " + r.skipped + " 个，共 " + r.total + " 个）" + extra, r.enqueued ? "ok" : "");
     if (r.enqueued) switchTab("downloads");
     loadDownloads(false);
   } catch(e){ if (!(e && e.silent)) toast(e.message, "error"); }
@@ -2650,9 +2653,11 @@ async function saveWatched(){
   var payload = units.concat(WATCHED.others).join(",");     // 其它季的已看标记原样保留
   var btn = $("watchedSave"); btn.classList.add("loading"); btn.disabled = true;
   try {
-    await api("/api/watches/" + WATCHED.id, { method: "PUT", body: { skip_units: payload } });
+    var res = await api("/api/watches/" + WATCHED.id, { method: "PUT", body: { skip_units: payload } });
     closeModal("mWatched");
-    toast(units.length ? ("已标记 " + units.length + " 集为已看，后续不再处理") : "已清空已看标记", "ok");
+    var dropped = (res && res.dropped) || 0;
+    toast((units.length ? ("已标记 " + units.length + " 集为已看，后续不再处理") : "已清空已看标记") +
+          (dropped ? ("；已取消 " + dropped + " 个排队中的下载") : ""), "ok");
     await loadWatches();
   } catch(e){ toast(e.message, "error"); }
   finally { btn.classList.remove("loading"); btn.disabled = false; }
